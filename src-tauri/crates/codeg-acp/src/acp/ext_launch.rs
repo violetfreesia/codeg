@@ -1491,9 +1491,12 @@ mod tests {
     fn ext_launch_mcp_merged_only_inside_the_wire_gates() {
         // The handshake calls `merge_mcp_servers` only inside `offer_mcp`
         // (not one-shot, `supports_mcp`) and `agent_delivers_wire_mcp` (not
-        // Pi, Cline): the same gates codeg-mcp's injection passes.
+        // Cline): the same gates codeg-mcp's injection passes. Pi passes the
+        // static gate on this branch — whether THIS pi-acp build takes the
+        // servers is decided per connection (`pi_adapter_forwards_mcp`), and
+        // `offer_mcp`, the block this merge sits in, is false without it.
         use crate::acp::connection::{agent_delivers_wire_mcp, agent_takes_codeg_mcp};
-        assert!(!agent_delivers_wire_mcp(AgentType::Pi));
+        assert!(agent_delivers_wire_mcp(AgentType::Pi));
         assert!(!agent_delivers_wire_mcp(AgentType::Cline));
         assert!(!agent_takes_codeg_mcp(AgentType::OpenClaw));
         assert!(agent_takes_codeg_mcp(AgentType::ClaudeCode));

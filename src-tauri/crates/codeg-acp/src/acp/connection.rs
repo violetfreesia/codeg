@@ -10061,27 +10061,39 @@ async fn send_new_session_capturing_models(
 }
 
 /// Whether MCP servers forwarded over the ACP wire (`session/new.mcpServers`)
-/// actually reach the agent's model. Almost all adapters deliver them; pi-acp
-/// (0.0.31) accepts the `mcpServers` field but DROPS it — it never forwards MCP
-/// to the inner `pi --mode rpc` process, and pi has no native MCP. So forwarding
-/// either user servers or the built-in codeg-mcp companion to pi is futile, and
-/// injecting codeg-mcp would falsely mark delegation/feedback/ask as available
-/// (`feedback_tool_available`, a registered delegation token pi can never use).
-/// `supports_mcp` stays `true` for pi (session/new tolerates the field), so this
-/// is a separate, narrower gate. Gate codeg-mcp injection on it.
+/// actually reach the agent's model. Almost all adapters deliver them.
 ///
-/// Cline drops them the same way. Its ACP agent (`apps/cli/src/acp/acpAgent.ts`)
-/// keeps the `mcpServers` of `session/new` and `session/load` in its session
-/// state and never reads them back: the config it starts each session with
-/// carries no MCP servers, and the SDK connects only the servers in cline's own
+/// Cline does not: its ACP agent (`apps/cli/src/acp/acpAgent.ts`) keeps the
+/// `mcpServers` of `session/new` and `session/load` in its session state and
+/// never reads them back: the config it starts each session with carries no MCP
+/// servers, and the SDK connects only the servers in cline's own
 /// `cline_mcp_settings.json` and its plugins. Checked in the source of every
 /// release from 3.0.55 through 3.0.77, and live on 3.0.71 through 3.0.77: a
 /// stdio server sent on `session/new` is never started, while one in the settings
 /// file is, and its tools reach the model. User servers still reach Cline,
 /// through that file (see [`agent_reads_own_mcp_config`]); the codeg-mcp
-/// companion, which only travels over the wire, cannot.
+/// companion, which only travels over the wire, cannot — so injecting it would
+/// falsely mark delegation/feedback/ask as available (`feedback_tool_available`,
+/// a registered delegation token the model can never use).
+///
+/// pi answers YES here and is refined per connection by
+/// [`pi_adapter_forwards_mcp`]: the stock `pi-acp` npm package stores the array
+/// and never reads it, while the build on the `pi` branch hands it to the pi
+/// child. Only that second build may be sent servers.
 pub fn agent_delivers_wire_mcp(agent_type: AgentType) -> bool {
-    !matches!(agent_type, AgentType::Pi | AgentType::Cline)
+    !matches!(agent_type, AgentType::Cline)
+}
+
+/// Whether the pi-acp adapter that answered `initialize` hands `session/new`'s
+/// `mcpServers` to the pi child (`_meta.piAcp.mcpHandoff`, see
+/// `pi-acp/src/acp/agent.ts`). The stock npm package (`pi-acp@0.0.35`) does not
+/// advertise it, so it reads as "does not forward" and is sent nothing, exactly
+/// as before this branch.
+fn pi_adapter_forwards_mcp(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> bool {
+    meta.and_then(|meta| meta.get("piAcp"))
+        .and_then(|pi| pi.get("mcpHandoff"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Whether the built-in `codeg-mcp` companion can reach `agent_type`'s
@@ -11897,7 +11909,24 @@ async fn run_connection(
             // `_meta` at `session/new` below.
             let one_shot =
                 crate::acp::one_shot::is_one_shot_owner(&state.read().await.owner_window_label);
-            let offer_mcp = agent_supports_mcp && !one_shot;
+            // Whether THIS adapter hands what it is sent to its model. Static
+            // for every agent but pi: the stock `pi-acp` npm package stores
+            // `session/new`'s `mcpServers` and never reads them, while the build
+            // on the `pi` branch hands them to the pi child and says so in
+            // `initialize` (`_meta.piAcp.mcpHandoff`). Sending an adapter that
+            // drops them would register a delegation token no model can ever
+            // use, so the answer decides the whole list, not just the companion.
+            let delivers_wire_mcp = match agent_type {
+                AgentType::Pi => pi_adapter_forwards_mcp(init_resp.meta.as_ref()),
+                other => agent_delivers_wire_mcp(other),
+            };
+            if agent_delivers_wire_mcp(agent_type) && !delivers_wire_mcp {
+                tracing::info!(target: "codeg_lib::acp::connection", 
+                    "[ACP][{}] this pi-acp build does not forward session/new mcpServers: skipping all MCP wire forwarding (codeg-mcp companion included)",
+                    agent_type
+                );
+            }
+            let offer_mcp = agent_supports_mcp && !one_shot && delivers_wire_mcp;
 
             // Load MCP servers configured for this agent and filter by the
             // capabilities the agent just declared. Stdio is mandatory per
@@ -11963,7 +11992,7 @@ async fn run_connection(
             // filter needed. The returned token is stashed on the session
             // state so connection teardown can revoke it. Skipped entirely
             // for agents that don't accept MCP over the wire (above).
-            let delegate_injection = if offer_mcp && agent_delivers_wire_mcp(agent_type) {
+            let delegate_injection = if offer_mcp {
                 if let Some(inj) = delegation_injection.as_ref() {
                     // Task-engine launches (owner label "work_task") carry the
                     // task_progress / task_complete tool group; the root of a
@@ -66703,8 +66732,8 @@ mod wire_mcp_gate_tests {
     }
 
     #[test]
-    fn pi_stays_off_the_wire_and_the_rest_stay_on_it() {
-        assert!(!agent_delivers_wire_mcp(AgentType::Pi));
+    fn pi_and_the_rest_stay_on_the_wire() {
+        assert!(agent_delivers_wire_mcp(AgentType::Pi));
         for agent_type in [
             AgentType::ClaudeCode,
             AgentType::Codex,
@@ -66721,6 +66750,26 @@ mod wire_mcp_gate_tests {
         }
         // DeepSeek reads no MCP file at all: the wire is its only channel.
         assert!(!agent_reads_own_mcp_config(AgentType::DeepSeek));
+    }
+
+    // The static answer above says pi takes servers; whether THIS adapter
+    // forwards them is read off its `initialize`. The stock npm package says
+    // nothing, so it must keep receiving nothing.
+    #[test]
+    fn only_a_pi_acp_that_advertises_the_handoff_is_sent_servers() {
+        let advertises = serde_json::json!({ "piAcp": { "mcpHandoff": true } });
+        assert!(pi_adapter_forwards_mcp(advertises.as_object()));
+        assert!(!pi_adapter_forwards_mcp(
+            serde_json::json!({ "piAcp": { "mcpHandoff": false } })
+                .as_object()
+        ));
+        assert!(!pi_adapter_forwards_mcp(
+            serde_json::json!({ "piAcp": {} }).as_object()
+        ));
+        assert!(!pi_adapter_forwards_mcp(
+            serde_json::json!({ "other": { "mcpHandoff": true } }).as_object()
+        ));
+        assert!(!pi_adapter_forwards_mcp(None));
     }
 
     // TRAE CLI starts both the servers in its `traecli.toml` and the ones on

@@ -519,10 +519,14 @@ fn listed_only_agents_are_read_and_never_written() {
             Some(codes::MANAGED_BY_AGENT)
         );
         assert_eq!(agent.delivery, McpDelivery::AgentFile);
-        assert!(!agent.codeg_mcp);
         let entry = sandbox.entry(app, key);
         assert!(entry.read_only && entry.definition.is_some());
     }
+    // OpenClaw opts out of MCP entirely. Pi does take the codeg-mcp companion on
+    // the wire — an adapter that advertises the handoff mounts it on the pi child
+    // — even though its own file stays read-only here.
+    assert!(!sandbox.agent(McpAppType::OpenClaw).codeg_mcp);
+    assert!(sandbox.agent(McpAppType::Pi).codeg_mcp);
 }
 
 /// Codeg writes neither file, but what it lists is what the agent does: both

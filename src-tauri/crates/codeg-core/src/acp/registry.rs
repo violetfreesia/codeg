@@ -9901,12 +9901,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
         },
         AgentType::Pi => AcpAgentMeta {
             agent_type,
-            // pi-acp accepts ACP-wire `mcpServers` but drops them (does not
-            // forward to pi), and pi has no native MCP. supports_mcp stays
-            // `true` only to satisfy the `only_openclaw_opts_out_of_mcp`
-            // invariant — actual wire forwarding is short-circuited in
-            // `connection.rs` (see the skip-list), so neither user servers nor
-            // the codeg-mcp companion are futilely forwarded.
+            // pi-acp accepts ACP-wire `mcpServers`. Whether they are sent is
+            // decided per connection in `connection.rs`: the stock `pi-acp`
+            // npm package drops them, the build on the `pi` branch hands them to
+            // the pi child (`pi_adapter_forwards_mcp`). User servers never
+            // travel over the wire — pi reads its own `mcp.json`.
             supports_mcp: true,
             name: "Pi",
             description: "Self-extensible coding agent (ACP via pi-acp)",
