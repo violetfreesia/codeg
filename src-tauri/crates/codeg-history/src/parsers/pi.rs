@@ -1703,95 +1703,151 @@ fn text_message(
 }
 
 /// Group the flat, chronologically-ordered `UnifiedMessage`s into `MessageTurn`s:
-/// User/System messages each become their own turn; an Assistant message starts a
-/// turn that absorbs the immediately-following Tool messages (its tool results),
-/// stopping at the next Assistant message to keep turns small for virtualization.
-/// (Private copy mirroring the other single-file-per-session parsers.)
+/// User/System messages each become their own turn; the rest are grouped exactly
+/// the way the live stream groups them (`buildStreamingTurnsFromLiveMessage` in
+/// the frontend), because the frontend only names a turn — "edit and resend",
+/// "fork from here" — when a fresh parse and the stream agree on how many
+/// sub-turns every round holds.
+///
+/// The live rule: a new turn starts when a text/thinking block arrives after a
+/// completed tool call; a tool call never starts one. pi writes one assistant
+/// message per model call, and a call that ONLY called tools (no thinking, no
+/// text — a bare `memory_add`, say) is a message of its own, which a parse that
+/// started a turn per assistant message counted as a sub-turn the stream never
+/// had. One such call in a round left the whole batch unnamed, so neither the
+/// pencil nor the fork button appeared anywhere in it.
+///
+/// So here:
+/// - a tool result never starts a turn;
+/// - an assistant message starts one only when it carries prose (text or
+///   thinking) AND the open turn already holds a completed tool;
+/// - anything else is absorbed into the open turn, which keeps the first
+///   message's entry id (the fork point), accumulates usage and duration, and
+///   takes the latest completion time;
+/// - a compaction counts as a completed tool (pi-acp's frame for it is the
+///   compaction card, a tool call that settles), so prose after one opens the
+///   next turn — and a compaction with nothing open is a turn of its own, the
+///   group the stream puts its card in.
+///
+/// (Private copy mirroring the other single-file-per-session parsers, with pi's
+/// own rule on top.)
 fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
-    let mut turns = Vec::new();
-    let mut i = 0;
+    let mut turns: Vec<MessageTurn> = Vec::new();
+    // The round's open assistant turn, and whether a tool result has landed in
+    // it — the parse's spelling of the stream's `currentGroupHasCompletedTool`.
+    let mut open: Option<usize> = None;
+    let mut open_has_tool_result = false;
 
-    while i < messages.len() {
-        let msg = &messages[i];
-
+    for msg in messages {
         if matches!(msg.role, MessageRole::User) {
             turns.push(MessageTurn {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::User,
-                blocks: msg.content.clone(),
+                blocks: msg.content,
                 timestamp: msg.timestamp,
                 usage: None,
                 duration_ms: None,
                 model: None,
                 completed_at: msg.completed_at,
                 // pi's entry id: the rewind point this user turn can be cut at.
-                agent_message_id: msg.agent_message_id.clone(),
+                agent_message_id: msg.agent_message_id,
             });
-            i += 1;
+            open = None;
         } else if matches!(msg.role, MessageRole::System) {
             turns.push(MessageTurn {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::System,
-                blocks: msg.content.clone(),
+                blocks: msg.content,
                 timestamp: msg.timestamp,
                 usage: None,
                 duration_ms: None,
                 model: None,
                 completed_at: msg.completed_at,
-            agent_message_id: None,
+                agent_message_id: None,
             });
-            i += 1;
+            open = None;
         } else {
-            // Assistant or Tool — start a group and absorb following Tool messages.
-            let mut blocks: Vec<ContentBlock> = msg.content.clone();
-            let mut usage = msg.usage.clone();
-            let mut duration_ms = msg.duration_ms;
-            let mut turn_model = msg.model.clone();
-            let timestamp = msg.timestamp;
-            let mut completed_at = msg.completed_at;
-            i += 1;
-
-            while i < messages.len() && matches!(messages[i].role, MessageRole::Tool) {
-                blocks.extend(messages[i].content.clone());
-                if usage.is_none() {
-                    usage = messages[i].usage.clone();
+            // Assistant or Tool.
+            let is_assistant = matches!(msg.role, MessageRole::Assistant);
+            // pi-acp's compaction frame is the compaction card in the live
+            // message — a tool call that settles — so the stream's next prose
+            // opens a new group after it.
+            let is_compaction = msg.id.starts_with("pi-compaction-");
+            let starts_turn = match open {
+                None => true,
+                Some(_) => is_assistant && open_has_tool_result && carries_prose(&msg.content),
+            };
+            if starts_turn {
+                turns.push(MessageTurn {
+                    send_id: None,
+                    extension_appended: Vec::new(),
+                    id: format!("turn-{}", turns.len()),
+                    role: TurnRole::Assistant,
+                    blocks: msg.content,
+                    timestamp: msg.timestamp,
+                    usage: msg.usage,
+                    duration_ms: msg.duration_ms,
+                    model: msg.model,
+                    completed_at: msg.completed_at,
+                    // The entry the turn's first assistant message was written as:
+                    // the fork point a "fork from here" names. A group that starts
+                    // with an orphan tool result has none.
+                    agent_message_id: msg.agent_message_id,
+                });
+                open = Some(turns.len() - 1);
+                open_has_tool_result = false;
+            } else {
+                let turn = &mut turns[open.expect("an open turn to absorb into")];
+                turn.blocks.extend(msg.content);
+                if let Some(usage) = msg.usage {
+                    turn.usage = Some(match turn.usage.take() {
+                        Some(mut total) => {
+                            total.input_tokens =
+                                total.input_tokens.saturating_add(usage.input_tokens);
+                            total.output_tokens =
+                                total.output_tokens.saturating_add(usage.output_tokens);
+                            total.cache_creation_input_tokens = total
+                                .cache_creation_input_tokens
+                                .saturating_add(usage.cache_creation_input_tokens);
+                            total.cache_read_input_tokens = total
+                                .cache_read_input_tokens
+                                .saturating_add(usage.cache_read_input_tokens);
+                            total
+                        }
+                        None => usage,
+                    });
                 }
-                if duration_ms.is_none() {
-                    duration_ms = messages[i].duration_ms;
+                if let Some(duration_ms) = msg.duration_ms {
+                    turn.duration_ms =
+                        Some(turn.duration_ms.unwrap_or(0).saturating_add(duration_ms));
                 }
-                if turn_model.is_none() {
-                    turn_model = messages[i].model.clone();
+                if turn.model.is_none() {
+                    turn.model = msg.model;
                 }
-                if messages[i].completed_at.is_some() {
-                    completed_at = messages[i].completed_at;
+                if msg.completed_at.is_some() {
+                    turn.completed_at = msg.completed_at;
                 }
-                i += 1;
             }
-
-            turns.push(MessageTurn {
-                send_id: None,
-                extension_appended: Vec::new(),
-                id: format!("turn-{}", turns.len()),
-                role: TurnRole::Assistant,
-                blocks,
-                timestamp,
-                usage,
-                duration_ms,
-                model: turn_model,
-                completed_at,
-                // The entry the turn's first assistant message was written as:
-                // the fork point a "fork from here" names. A group that starts
-                // with an orphan tool result has none.
-                agent_message_id: msg.agent_message_id.clone(),
-            });
+            if matches!(msg.role, MessageRole::Tool) || is_compaction {
+                open_has_tool_result = true;
+            }
         }
     }
 
     turns
+}
+
+/// Whether an assistant message carries prose — a text or thinking block, the
+/// blocks the live stream opens a new turn group for. A message of tool calls
+/// alone does not.
+fn carries_prose(blocks: &[ContentBlock]) -> bool {
+    blocks
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Text { .. } | ContentBlock::Thinking { .. }))
 }
 
 #[cfg(test)]
@@ -2604,10 +2660,15 @@ mod tests {
         );
     }
 
-    /// A compaction is an assistant turn of its own and a fork point like any
-    /// other reply; a branch summary is injected context and names nothing.
+    /// A compaction opens no turn of its own once a reply is open: pi-acp's
+    /// frame for it is the compaction card, a tool call the live stream appends
+    /// to the group it is in — so the parse absorbs it the same way, and that
+    /// turn keeps naming the reply. One that opens a round is a turn of its own
+    /// (the group the stream puts its card in) and a fork point like any other
+    /// reply, and the answer after it is the next turn. A branch summary is
+    /// injected context and names nothing.
     #[test]
-    fn a_compaction_is_a_fork_point_and_a_branch_summary_is_not() {
+    fn a_compaction_follows_the_live_stream_and_a_branch_summary_names_nothing() {
         let id = "ids-0002";
         let detail = parse_one(
             &[
@@ -2620,6 +2681,75 @@ mod tests {
                        "summary":"so far","firstKeptEntryId":"u1","tokensBefore":1000}),
                 json!({"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-06-27T10:00:04.000Z",
                        "fromId":"a1","summary":"the path not taken"}),
+                json!({"type":"message","id":"u2","parentId":"b1","timestamp":"2026-06-27T10:00:05.000Z",
+                       "message":{"role":"user","content":"second question"}}),
+                json!({"type":"compaction","id":"c2","parentId":"u2","timestamp":"2026-06-27T10:00:06.000Z",
+                       "summary":"more","firstKeptEntryId":"u2","tokensBefore":2000}),
+                json!({"type":"message","id":"a2","parentId":"c2","timestamp":"2026-06-27T10:00:07.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"second answer"}]}}),
+            ],
+            id,
+        );
+        let ids: Vec<(String, Option<String>)> = detail
+            .turns
+            .iter()
+            .map(|t| (format!("{:?}", t.role), t.agent_message_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("User".to_string(), Some("u1".to_string())),
+                // c1 rides the reply it followed, which keeps naming a1.
+                ("Assistant".to_string(), Some("a1".to_string())),
+                ("System".to_string(), None),
+                ("User".to_string(), Some("u2".to_string())),
+                // c2 opens its round, and the answer after it is the next turn.
+                ("Assistant".to_string(), Some("c2".to_string())),
+                ("Assistant".to_string(), Some("a2".to_string())),
+            ]
+        );
+    }
+
+    /// The parse must group a round exactly as the live stream does, or the
+    /// frontend names no turn of the batch (`everyRoundLinesUp`) and offers
+    /// neither "edit and resend" nor "fork from here". A model call that only
+    /// called tools is absorbed into the turn before it — the stream opens a
+    /// turn for prose, never for a tool call — and prose after a completed tool
+    /// opens the next one. Absorbed calls add their spend to the turn, which
+    /// keeps naming the entry it opened with.
+    #[test]
+    fn a_tool_call_only_model_call_is_absorbed_into_the_turn_before_it() {
+        let id = "grouping-0001";
+        let detail = parse_one(
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"go"}}),
+                json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","content":[
+                         {"type":"thinking","thinking":"first"},
+                         {"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}
+                       ],"usage":{"input":10,"output":5}}}),
+                json!({"type":"message","id":"t1","parentId":"a1","timestamp":"2026-06-27T10:00:03.000Z",
+                       "message":{"role":"toolResult","toolCallId":"c1","toolName":"bash",
+                                  "content":[{"type":"text","text":"ok"}],"isError":false}}),
+                // No thinking and no text: the live stream appends this call to
+                // the group above rather than opening one for it.
+                json!({"type":"message","id":"a2","parentId":"t1","timestamp":"2026-06-27T10:00:04.000Z",
+                       "message":{"role":"assistant","model":"m","content":[
+                         {"type":"toolCall","id":"c2","name":"read","arguments":{"path":"x"}}
+                       ],"usage":{"input":20,"output":7}}}),
+                json!({"type":"message","id":"t2","parentId":"a2","timestamp":"2026-06-27T10:00:05.000Z",
+                       "message":{"role":"toolResult","toolCallId":"c2","toolName":"read",
+                                  "content":[{"type":"text","text":"file"}],"isError":false}}),
+                json!({"type":"message","id":"a3","parentId":"t2","timestamp":"2026-06-27T10:00:06.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"done"}],
+                                  "usage":{"input":30,"output":9}}}),
+                // Prose with no completed tool before it stays in a3's turn, the
+                // way the stream keeps appending to a group that has none.
+                json!({"type":"message","id":"a4","parentId":"a3","timestamp":"2026-06-27T10:00:07.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"and more"}],
+                                  "usage":{"input":1,"output":2}}}),
             ],
             id,
         );
@@ -2633,10 +2763,34 @@ mod tests {
             vec![
                 ("User".to_string(), Some("u1".to_string())),
                 ("Assistant".to_string(), Some("a1".to_string())),
-                ("Assistant".to_string(), Some("c1".to_string())),
-                ("System".to_string(), None),
+                ("Assistant".to_string(), Some("a3".to_string())),
             ]
         );
+
+        // Both calls and both results thread into the first reply's turn.
+        let first = &detail.turns[1];
+        let uses = first
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, ContentBlock::ToolUse { .. }))
+            .count();
+        let results = first
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            .count();
+        assert_eq!((uses, results), (2, 2));
+
+        // The absorbed call's spend is the turn's own.
+        let usage = first.usage.as_ref().expect("the first reply's usage");
+        assert_eq!(usage.input_tokens, 30);
+        assert_eq!(usage.output_tokens, 12);
+        let last = detail.turns[2]
+            .usage
+            .as_ref()
+            .expect("the last reply's usage");
+        assert_eq!(last.input_tokens, 31);
+        assert_eq!(last.output_tokens, 11);
     }
 
     /// REGRESSION: a pi session file is a TREE. After the user rewinds and asks
