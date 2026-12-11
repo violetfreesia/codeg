@@ -153,6 +153,16 @@ pub fn resolve_fork_point(
             message_fingerprint: None,
             message_occurrence: None,
         }),
+        // The id alone: pi's entry ids are unique, so there is nothing to
+        // disambiguate. pi-acp resolves one against its live tree, walking
+        // forward from the named reply to the end of that turn (so the fork
+        // keeps the turn's tool results) and forking at the tail when the reply
+        // is the last thing in the session.
+        AgentType::Pi => turn.agent_message_id.clone().map(|id| ForkPoint {
+            message_id: id,
+            message_fingerprint: None,
+            message_occurrence: None,
+        }),
         // Every other agent either has no `session/fork` or no fork point in
         // it; forking at the tail is the honest fallback.
         _ => None,
@@ -181,7 +191,7 @@ pub(super) fn requested_fork_point(
     // The ids the history parser gives each agent's turns: one of these that
     // cannot be named (or read) is a historical turn, never the live tail.
     let parsed_id = match agent_type {
-        AgentType::Codex => turn_id
+        AgentType::Codex | AgentType::Pi => turn_id
             .strip_prefix("turn-")
             .is_some_and(|n| n.parse::<usize>().is_ok()),
         AgentType::Antigravity => turn_id.starts_with("agy-"),
@@ -342,6 +352,12 @@ pub async fn fork_session(
 /// running session at once (measured 1 ms, where the restart took ~240 ms).
 /// From 0.73.0 through 0.89.x the fork only copied the transcript and read
 /// neither field, so one request serves every version codeg may launch.
+///
+/// pi-acp is the third case, and the simplest: it advertises no
+/// `sessionCapabilities.resume`, so there is no resume to mount anything, and
+/// it starts a fresh pi child for the forked session with the fork request's
+/// `mcpServers` in its spawn env (`mcp-handoff.ts`). A fork that named no
+/// servers would leave the fork without codeg-mcp for its whole life.
 fn build_fork_request(
     session_id: &SessionId,
     agent_type: AgentType,
@@ -353,7 +369,9 @@ fn build_fork_request(
     let mut req = ForkSessionRequest::new(session_id.clone(), cwd);
     let mut meta = fork_point.map(ForkPoint::to_meta).unwrap_or_default();
     let claude_meta = claude_raw_sdk_session_meta(agent_type, claude);
-    let names_servers = claude_meta.is_some() || agent_type == AgentType::Codex;
+    let names_servers = claude_meta.is_some()
+        || agent_type == AgentType::Codex
+        || agent_type == AgentType::Pi;
     if let Some(session_meta) = claude_meta {
         // Disjoint keys: the fork point lives under `jetbrains`, the session's
         // own settings under `claudeCode`.
@@ -1010,6 +1028,69 @@ mod tests {
         assert!(resolve_fork_point(&turns, "turn-0", AgentType::Codex).is_none());
         assert!(resolve_fork_point(&turns, "turn-0", AgentType::DeepSeek).is_none());
         assert!(resolve_fork_point(&turns, "turn-0", AgentType::Antigravity).is_none());
+        assert!(resolve_fork_point(&turns, "turn-0", AgentType::Pi).is_none());
+    }
+
+    /// pi's fork point is the entry id alone — the ids are unique, so there is
+    /// nothing to disambiguate — and pi-acp resolves it to the end of that
+    /// reply's turn. The tail is named like any other reply (pi-acp forks at
+    /// the leaf for it).
+    #[test]
+    fn pi_forks_a_named_reply_by_its_entry_id() {
+        let turns = vec![
+            turn("turn-0", TurnRole::User, "one", Some("u1")),
+            turn("turn-1", TurnRole::Assistant, "first", Some("a1")),
+            turn("turn-2", TurnRole::User, "two", Some("u2")),
+            turn("turn-3", TurnRole::Assistant, "second", Some("a2")),
+        ];
+        let point = requested_fork_point(&turns, "turn-1", AgentType::Pi)
+            .unwrap()
+            .expect("a named historical reply");
+        assert_eq!(point.message_id, "a1");
+        assert_eq!(point.message_fingerprint, None);
+        assert_eq!(point.message_occurrence, None);
+        assert_eq!(
+            point.to_meta()["jetbrains"],
+            serde_json::json!({"air": {"fork": {"version": 1, "messageId": "a1"}}})
+        );
+        assert_eq!(
+            requested_fork_point(&turns, "turn-3", AgentType::Pi)
+                .unwrap()
+                .expect("the tail is named too")
+                .message_id,
+            "a2"
+        );
+    }
+
+    /// A historical pi turn the parser could not name (an assistant bubble with
+    /// no message of its own) is refused rather than silently forked at the
+    /// tail, which would copy the replies after it.
+    #[test]
+    fn a_pi_turn_pi_cannot_name_is_refused_rather_than_tail_forked() {
+        let turns = vec![
+            turn("turn-0", TurnRole::User, "one", Some("u1")),
+            turn("turn-1", TurnRole::Assistant, "", None),
+            turn("turn-2", TurnRole::Assistant, "second", Some("a2")),
+        ];
+        assert!(requested_fork_point(&turns, "turn-1", AgentType::Pi).is_err());
+    }
+
+    /// pi-acp starts a fresh pi child for the forked session and hands it the
+    /// fork request's `mcpServers`; it advertises no `session/resume`, so
+    /// nothing else can mount them. The fork names them itself.
+    #[test]
+    fn a_pi_fork_names_the_servers_its_new_session_is_spawned_with() {
+        let wire = serde_json::to_value(build_fork_request(
+            &SessionId::new("sess-1"),
+            AgentType::Pi,
+            "/work",
+            &[server("codeg-mcp")],
+            &ClaudeSessionOptions::new(true),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(wire["mcpServers"][0]["name"], "codeg-mcp");
+        assert!(wire.get("_meta").is_none(), "{wire}");
     }
 
     /// agy names a reply by its last step and resolves the id alone; its tail

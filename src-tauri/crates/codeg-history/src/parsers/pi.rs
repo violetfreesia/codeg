@@ -1050,6 +1050,10 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                 ts,
                 None,
                 None,
+                // The entry's own id: what pi-acp resolves a rewind cursor
+                // (`before:<id>`) against, so this is what makes a user turn
+                // editable in place.
+                entry_id(value).map(String::from),
             ));
         }
         "assistant" => {
@@ -1084,6 +1088,9 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                 ts,
                 usage_from_object(message.get("usage")),
                 model,
+                // An assistant turn is a fork point (`_meta.jetbrains.air.fork`
+                // names the entry it starts at).
+                entry_id(value).map(String::from),
             ));
         }
         "toolResult" => {
@@ -1110,6 +1117,7 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                     exit_code: None,
                 }],
                 ts,
+                None,
                 None,
                 None,
             ));
@@ -1210,6 +1218,8 @@ fn parse_compaction(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>, idx
         ts,
         None,
         None,
+        // A compaction is an assistant turn of its own, and a fork point like any other.
+        entry_id(value).map(String::from),
     ));
 }
 
@@ -1229,6 +1239,7 @@ fn parse_branch_summary(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
             text: truncate_str(&summary, 4000),
         }],
         ts,
+        None,
         None,
         None,
     ));
@@ -1257,6 +1268,7 @@ fn parse_custom_message(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
             text: truncate_str(&text, 4000),
         }],
         ts,
+        None,
         None,
         None,
     ));
@@ -1319,6 +1331,8 @@ fn parse_bash_execution(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
         ts,
         None,
         None,
+        // An assistant turn, so a fork may start from it like from any reply.
+        entry_id(value).map(String::from),
     ));
     sp.messages.push(text_message(
         format!("pi-bashresult-{idx}"),
@@ -1332,6 +1346,7 @@ fn parse_bash_execution(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
             exit_code,
         }],
         ts,
+        None,
         None,
         None,
     ));
@@ -1672,6 +1687,7 @@ fn text_message(
     ts: DateTime<Utc>,
     usage: Option<TurnUsage>,
     model: Option<String>,
+    agent_message_id: Option<String>,
 ) -> UnifiedMessage {
     UnifiedMessage {
         id,
@@ -1682,7 +1698,7 @@ fn text_message(
         duration_ms: None,
         model,
         completed_at: Some(ts),
-    agent_message_id: None,
+        agent_message_id,
     }
 }
 
@@ -1710,7 +1726,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 duration_ms: None,
                 model: None,
                 completed_at: msg.completed_at,
-            agent_message_id: None,
+                // pi's entry id: the rewind point this user turn can be cut at.
+                agent_message_id: msg.agent_message_id.clone(),
             });
             i += 1;
         } else if matches!(msg.role, MessageRole::System) {
@@ -1766,7 +1783,10 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 duration_ms,
                 model: turn_model,
                 completed_at,
-            agent_message_id: None,
+                // The entry the turn's first assistant message was written as:
+                // the fork point a "fork from here" names. A group that starts
+                // with an orphan tool result has none.
+                agent_message_id: msg.agent_message_id.clone(),
             });
         }
     }
@@ -2541,6 +2561,82 @@ mod tests {
             id,
         );
         assert_eq!(thinking_texts(&detail), vec!["legacy shape".to_string()]);
+    }
+
+    /// The entry ids pi-acp resolves a rewind cursor (`before:<id>`) and a fork
+    /// point (`_meta.jetbrains.air.fork.messageId`) against: a USER turn's is
+    /// where an edit-and-resend cuts, an ASSISTANT turn's is where a "fork from
+    /// here" starts. Without them the frontend offers neither.
+    #[test]
+    fn turns_carry_pi_entry_ids_as_rewind_and_fork_points() {
+        let id = "ids-0001";
+        let detail = parse_one(
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"first question"}}),
+                json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"first answer"}]}}),
+                // Absorbed into the a1 turn, which keeps naming a1.
+                json!({"type":"message","id":"t1","parentId":"a1","timestamp":"2026-06-27T10:00:03.000Z",
+                       "message":{"role":"toolResult","toolCallId":"c1","toolName":"bash",
+                                  "content":[{"type":"text","text":"ok"}],"isError":false}}),
+                json!({"type":"message","id":"u2","parentId":"t1","timestamp":"2026-06-27T10:00:04.000Z",
+                       "message":{"role":"user","content":"second question"}}),
+                json!({"type":"message","id":"a2","parentId":"u2","timestamp":"2026-06-27T10:00:05.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"second answer"}]}}),
+            ],
+            id,
+        );
+        let ids: Vec<(String, Option<String>)> = detail
+            .turns
+            .iter()
+            .map(|t| (format!("{:?}", t.role), t.agent_message_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("User".to_string(), Some("u1".to_string())),
+                ("Assistant".to_string(), Some("a1".to_string())),
+                ("User".to_string(), Some("u2".to_string())),
+                ("Assistant".to_string(), Some("a2".to_string())),
+            ]
+        );
+    }
+
+    /// A compaction is an assistant turn of its own and a fork point like any
+    /// other reply; a branch summary is injected context and names nothing.
+    #[test]
+    fn a_compaction_is_a_fork_point_and_a_branch_summary_is_not() {
+        let id = "ids-0002";
+        let detail = parse_one(
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"first question"}}),
+                json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"first answer"}]}}),
+                json!({"type":"compaction","id":"c1","parentId":"a1","timestamp":"2026-06-27T10:00:03.000Z",
+                       "summary":"so far","firstKeptEntryId":"u1","tokensBefore":1000}),
+                json!({"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-06-27T10:00:04.000Z",
+                       "fromId":"a1","summary":"the path not taken"}),
+            ],
+            id,
+        );
+        let ids: Vec<(String, Option<String>)> = detail
+            .turns
+            .iter()
+            .map(|t| (format!("{:?}", t.role), t.agent_message_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("User".to_string(), Some("u1".to_string())),
+                ("Assistant".to_string(), Some("a1".to_string())),
+                ("Assistant".to_string(), Some("c1".to_string())),
+                ("System".to_string(), None),
+            ]
+        );
     }
 
     /// REGRESSION: a pi session file is a TREE. After the user rewinds and asks

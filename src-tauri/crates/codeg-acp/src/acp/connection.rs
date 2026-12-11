@@ -9337,15 +9337,19 @@ pub fn claude_raw_sdk_session_meta(
 /// [`prompt_suggestion_update`] reads and [`apply_prompt_suggestion_env_policy`]
 /// switches off where nobody composes.
 ///
-/// pi-acp implements exactly two, and it is the ADAPTER that gates on this
-/// block rather than pi: it speaks the structured channels — typed session
+/// pi-acp implements three, and it is the ADAPTER that gates on this block
+/// rather than pi: it speaks the structured channels — typed session
 /// failures (a retry incident per turn, escalated in place to a terminal
-/// error), `notice` frames, `compaction_update`, and the async-task lifecycle
+/// error), `notice` frames, `compaction_update`, the async-task lifecycle
 /// of its `background_bash` tool (stoppable through `_session/async_task/stop`)
-/// — only to a client that declares `_meta.jetbrains.air`, and falls back to
-/// the prose it has always sent otherwise. It sends no `recommendedValue`, no
-/// `diffPatch` and no `sessionRewind` (`supports_rewind` does not consider pi
-/// either), so declaring any of those would claim a meaning nothing implements.
+/// and `_session/rewind` (its shipped session-tree extension moves pi's leaf
+/// back to just before the named user message, in place, keeping the session
+/// id) — only to a client that declares `_meta.jetbrains.air`, and falls back
+/// to the prose it has always sent otherwise. It echoes `sessionRewind` into
+/// its own `initialize` `_meta` only when the client declared it, which is
+/// what [`crate::acp::rewind::agent_offers_rewind`] reads as the version gate.
+/// It sends no `recommendedValue` and no `diffPatch`, so declaring either
+/// would claim a meaning nothing implements.
 fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]> {
     use crate::acp::rewind::SESSION_REWIND_CAPABILITY as REWIND;
     match agent_type {
@@ -9358,7 +9362,7 @@ fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]
         ]),
         AgentType::ClaudeCode => Some(&["sessionFailure", "asyncTasks", "recommendedValue", REWIND]),
         AgentType::DeepSeek => Some(&["sessionFailure", "recommendedValue", REWIND]),
-        AgentType::Pi => Some(&["sessionFailure", "asyncTasks"]),
+        AgentType::Pi => Some(&["sessionFailure", "asyncTasks", REWIND]),
         _ => None,
     }
 }
@@ -11861,7 +11865,7 @@ async fn run_connection(
             // `build_client_capabilities`), so it is the version gate too.
             let supports_rewind = matches!(
                 agent_type,
-                AgentType::ClaudeCode | AgentType::Codex | AgentType::DeepSeek
+                AgentType::ClaudeCode | AgentType::Codex | AgentType::DeepSeek | AgentType::Pi
             ) && crate::acp::rewind::agent_offers_rewind(init_resp.meta.as_ref());
             tracing::info!(target: "codeg_lib::acp::connection", 
                 "[ACP] Agent capabilities: load_session={}, fork={}, resume={}, close={}, rewind={}",
@@ -38568,12 +38572,12 @@ mod tests {
                 "capabilities": ["sessionFailure", "recommendedValue", "sessionRewind"],
             })
         );
-        // pi-acp implements exactly two, and publishes them only to a client
-        // that declares this block: typed session failures (a retry incident on
-        // `session_info_update`, escalated in place when the turn gives up) and
-        // the async-task lifecycle of its `background_bash` tool. It sends no
-        // "recommendedValue", no "diffPatch" and no "sessionRewind", so none
-        // of those is claimed for it.
+        // pi-acp implements three, and publishes them only to a client that
+        // declares this block: typed session failures (a retry incident on
+        // `session_info_update`, escalated in place when the turn gives up),
+        // the async-task lifecycle of its `background_bash` tool, and
+        // `_session/rewind`. It sends no "recommendedValue" and no
+        // "diffPatch", so neither is claimed for it.
         let pi = serde_json::to_value(build_client_capabilities(
             AgentType::Pi,
             HostToolsPolicy::Default,
@@ -38583,7 +38587,7 @@ mod tests {
             pi["_meta"]["jetbrains"]["air"],
             serde_json::json!({
                 "version": 1,
-                "capabilities": ["sessionFailure", "asyncTasks"],
+                "capabilities": ["sessionFailure", "asyncTasks", "sessionRewind"],
             })
         );
         // Non-AIR agents advertise nothing under jetbrains.
