@@ -1013,12 +1013,19 @@ const CODEX_PROMPT_SUGGESTIONS_ENV: &str = "CODEX_ACP_PROMPT_SUGGESTIONS";
 /// boot): only a case-insensitive `false` turns it off.
 const DEEPSEEK_PROMPT_SUGGESTIONS_ENV: &str = "DEEPSEEK_ACP_PROMPT_SUGGESTIONS";
 
+/// pi-acp's switch for the same prediction: its shipped prompt-suggestions
+/// extension asks the session's own model once a turn settles, unless it reads
+/// `0`/`false`/`off`/`no` here. The extension is only loaded for a client that
+/// declared AIR, so an older pi-acp never predicts at all.
+const PI_PROMPT_SUGGESTIONS_ENV: &str = "PI_ACP_PROMPT_SUGGESTIONS";
+
 /// The process-wide variable an adapter reads to stop predicting the next
 /// prompt, for the adapters that have one and no per-session switch.
 fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
     match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Codex => Some(CODEX_PROMPT_SUGGESTIONS_ENV),
         AgentType::DeepSeek => Some(DEEPSEEK_PROMPT_SUGGESTIONS_ENV),
+        AgentType::Pi => Some(PI_PROMPT_SUGGESTIONS_ENV),
         _ => None,
     }
 }
@@ -1032,7 +1039,10 @@ fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
 /// that reads the turn's prompt and final answer. deepseek-acp 0.14.0 does the
 /// same for any client that declares `_meta.jetbrains.air` (one more request
 /// that replays the main request's route, effort, tools and history, plus an
-/// instruction). codeg offers it in the empty composer
+/// instruction). pi-acp's shipped extension predicts with one `complete` call
+/// on the session's own model (or `PI_ACP_SUGGESTION_MODEL`), off the event
+/// loop, and reports through a custom session entry. codeg offers it in the
+/// empty composer
 /// (`AcpEvent::PromptSuggestion`). An automation run, a chat-channel bot, a
 /// `codeg-cli` run and a one-shot generation have no composer, so a Claude
 /// session of theirs asks for no prediction ([`claude_raw_sdk_session_meta`]).
@@ -9388,14 +9398,17 @@ fn build_initialize_request(
 ///   process, where the agent's own OS sandbox and permission rules already
 ///   apply (#436). Withholding one without the other buys nothing: the agent
 ///   just reaches the same file through the channel it kept.
-/// - Codex, DeepSeek, Qoder, OpenCode and MiniMax only: form elicitation, so their
+/// - Codex, DeepSeek, Qoder, OpenCode, MiniMax and pi only: form elicitation, so their
 ///   native questions (codex's Plan-mode `request_user_input`, DeepSeek's
 ///   `ask_user_question` and plan review, Qoder's `AskUserQuestion`,
-///   OpenCode's `question` and MiniMax's `ask_user`) use `elicitation/create`
+///   OpenCode's `question`, MiniMax's `ask_user` and pi's extension dialogs)
+///   use `elicitation/create`
 ///   (handled by `handle_elicitation_request`). Without it codex silently answers `{}`,
 ///   DeepSeek falls back to permission buttons, Qoder withholds the tool from
-///   the model, OpenCode tells the model the question could not be shown, and
-///   MiniMax dismisses every `ask_user` questionnaire unseen.
+///   the model, OpenCode tells the model the question could not be shown,
+///   MiniMax dismisses every `ask_user` questionnaire unseen, and pi-acp
+///   keeps its `session/request_permission` bridge (which cancels `input` and
+///   `editor` outright).
 ///   NOTE this reroutes codex's WHOLE form-elicitation surface — MCP
 ///   tool-call approvals and MCP-server forms included — so the handler must
 ///   cover every shape (`classify_elicitation`). URL elicitation is
@@ -9475,6 +9488,15 @@ fn build_client_capabilities(
     // without it, it falls back to printing plain-text `[1] ...` lines and
     // ending the turn. Legacy standalone `antigravity-acp` ignores the unknown
     // capability and continues its `interaction_*` `request_permission` path.
+    // pi-acp (the `pi` branch)
+    // turns pi's four blocking extension dialogs into one-property forms —
+    // `select` into a `oneOf` choice, `confirm` into a boolean, `input` and
+    // `editor` into free text — and reads `accept`/`decline`/`cancel` back as
+    // pi's own value/confirmation/cancellation; it sends a form only for a
+    // dialog this card can render faithfully (at most four options, unique
+    // non-blank labels) and cancels the rest with a notice, the same rule its
+    // permission bridge follows. An adapter that ignores the bit keeps that
+    // bridge, so nothing changes for an older pi-acp.
     if matches!(
         agent_type,
         AgentType::Codex
@@ -9482,6 +9504,7 @@ fn build_client_capabilities(
             | AgentType::Qoder
             | AgentType::OpenCode
             | AgentType::MiniMaxCode
+            | AgentType::Pi
     ) || crate::acp::agent_family::builtin_family(agent_type) == AgentType::Antigravity
     {
         client_capabilities = client_capabilities
@@ -37223,6 +37246,12 @@ mod tests {
             prompt_suggestion_update(AgentType::DeepSeek, Some(&offer)),
             Some(Some("Run the tests".to_string()))
         );
+        // pi-acp's shipped prompt-suggestions extension predicts for an AIR
+        // client too, and reports through the same unnamespaced key.
+        assert_eq!(
+            prompt_suggestion_update(AgentType::Pi, Some(&offer)),
+            Some(Some("Run the tests".to_string()))
+        );
         for agent_type in [AgentType::CodeBuddy, AgentType::Grok, AgentType::OpenCode] {
             assert_eq!(
                 prompt_suggestion_update(agent_type, Some(&offer)),
@@ -41599,6 +41628,20 @@ mod tests {
         apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
         assert!(env.iter().all(|(k, _)| k != deepseek_key));
 
+        // pi-acp's extension reads its own variable, and is only loaded for a
+        // client that declared AIR; the switch stops its model call where
+        // nobody composes, and never writes the other adapters' keys.
+        let pi_key = "PI_ACP_PROMPT_SUGGESTIONS";
+        let mut env = vec![(pi_key.to_string(), "true".to_string())];
+        apply_prompt_suggestion_env_policy(AgentType::Pi, &mut env, false);
+        assert_eq!(env, [(pi_key.to_string(), "false".to_string())]);
+        let mut env = Vec::new();
+        apply_prompt_suggestion_env_policy(AgentType::Pi, &mut env, true);
+        assert!(env.is_empty());
+        let mut env = Vec::new();
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
+        assert!(env.iter().all(|(k, _)| k != pi_key));
+
         // No composer: off, and a user's `true` is replaced, not duplicated.
         let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
         apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
@@ -42408,6 +42451,14 @@ mod tests {
         let minimax = caps_of(AgentType::MiniMaxCode);
         assert!(minimax["elicitation"]["form"].is_object(), "{minimax}");
         assert!(minimax["elicitation"].get("url").is_none());
+
+        // pi: form elicitation for pi-acp's extension dialogs, beside the AIR
+        // advertisement it already had. An adapter that ignores the bit keeps
+        // its `session/request_permission` bridge, so the bit is safe to send.
+        let pi = caps_of(AgentType::Pi);
+        assert!(pi["elicitation"]["form"].is_object(), "{pi}");
+        assert!(pi["elicitation"].get("url").is_none(), "{pi}");
+        assert!(pi["_meta"]["jetbrains"]["air"].is_object(), "{pi}");
 
         // Cursor: parameterized model picker only (no elicitation / AIR).
         let cursor = caps_of(AgentType::Cursor);
@@ -66119,6 +66170,46 @@ mod tests {
             .await
             .antigravity_answered_elicitations
             .is_empty());
+    }
+
+    /// pi-acp turns a `select` dialog into a one-property form keyed by its
+    /// synthetic `pi-ui-<id>` tool call, so the answered card lands under the
+    /// id its permission bridge has always used.
+    #[tokio::test]
+    async fn a_pi_ask_is_answered_with_its_synthesized_card() {
+        let (reply, events, state) = answer_form_elicitation(
+            AgentType::Pi,
+            serde_json::json!({
+                "mode": "form",
+                "sessionId": "s1",
+                "toolCallId": "pi-ui-d1",
+                "message": "Which database?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"choice": {
+                        "type": "string",
+                        "description": "Which database?",
+                        "oneOf": [
+                            {"const": "pg", "title": "pg"},
+                            {"const": "mysql", "title": "mysql"},
+                        ],
+                    }},
+                    "required": ["choice"],
+                },
+            }),
+        )
+        .await;
+        assert_eq!(reply["action"], "accept", "{reply}");
+        assert_eq!(reply["content"], serde_json::json!({"choice": "pg"}), "{reply}");
+        assert!(state.read().await.qoder_ask_replies.is_empty());
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AcpEvent::ToolCall { tool_call_id, title, .. }
+                    if tool_call_id == "pi-ui-d1" && title == "request_user_input"
+            )),
+            "{events:?}"
+        );
     }
 
     /// The opening `tool_call` qodercli 1.1.67 streams for an `AskUserQuestion`.
