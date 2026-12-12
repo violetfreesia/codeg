@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { bootstrapFolderCommandsFromPackageJson } from "@/lib/api"
 import {
   GLOBAL_COMMANDS_STORAGE_KEY,
   createGlobalCommand,
@@ -25,6 +26,8 @@ const h = vi.hoisted(() => ({
   isLocal: false,
   // What the folder's host lists; null for its one "dev" command (`command`).
   hostCommands: null as unknown[] | null,
+  // What importing the folder's package.json answers; null for nothing new.
+  importedCommands: null as unknown[] | null,
   tabs: [] as { id: string }[],
   t: (key: string) => key,
 }))
@@ -62,7 +65,9 @@ vi.mock("@/lib/api", () => ({
         },
       ]
   ),
-  bootstrapFolderCommandsFromPackageJson: vi.fn(async () => []),
+  bootstrapFolderCommandsFromPackageJson: vi.fn(
+    async () => h.importedCommands ?? []
+  ),
   runLocalCommand: h.runLocal,
   terminalStop: h.stop,
   terminalKill: h.kill,
@@ -86,6 +91,37 @@ function hostCommand(
   }
 }
 
+function namedCommand(
+  id: number,
+  name: string,
+  command: string
+): FolderCommand {
+  return {
+    id,
+    folder_id: 1,
+    name,
+    command,
+    sort_order: id,
+    run_local: false,
+    created_at: "",
+    updated_at: "",
+  }
+}
+
+// jsdom has no `PointerEvent`, so `fireEvent.pointerDown` yields a bare `Event`
+// with no `button` — which Radix reads to tell a left-click apart. Dispatch a
+// real `MouseEvent` under the pointer-event name instead.
+function openMenu(trigger: Element) {
+  fireEvent(
+    trigger,
+    new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    })
+  )
+}
+
 describe("CommandDropdown", () => {
   beforeEach(() => {
     h.stop.mockClear()
@@ -101,6 +137,8 @@ describe("CommandDropdown", () => {
     h.command = "pnpm dev"
     h.isLocal = false
     h.hostCommands = null
+    h.importedCommands = null
+    vi.mocked(bootstrapFolderCommandsFromPackageJson).mockClear()
     h.tabs = []
     useCommandTerminalLinkStore.setState({ links: {} })
     localStorage.clear()
@@ -306,5 +344,46 @@ describe("CommandDropdown", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: null }))
     })
     expect(await screen.findByText("addCommand")).toBeInTheDocument()
+  })
+
+  it("reads the folder's commands again, package.json included, when the window regains focus", async () => {
+    // The folder already shows "dev"; its package.json has gained a script
+    // since, which the host imports on the next read.
+    h.importedCommands = [
+      namedCommand(5, "dev", "pnpm dev"),
+      namedCommand(6, "ext:types", "pnpm run ext:types"),
+    ]
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    expect(bootstrapFolderCommandsFromPackageJson).not.toHaveBeenCalled()
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"))
+    })
+    await waitFor(() =>
+      expect(bootstrapFolderCommandsFromPackageJson).toHaveBeenCalledWith(
+        1,
+        "/repo"
+      )
+    )
+    openMenu(screen.getByText("dev"))
+    expect(await screen.findByText("ext:types")).toBeInTheDocument()
+  })
+
+  it("reads the folder's commands again when its menu opens", async () => {
+    h.importedCommands = [
+      namedCommand(5, "dev", "pnpm dev"),
+      namedCommand(6, "ext:types", "pnpm run ext:types"),
+    ]
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    expect(bootstrapFolderCommandsFromPackageJson).not.toHaveBeenCalled()
+
+    openMenu(screen.getByText("dev"))
+    expect(await screen.findByText("ext:types")).toBeInTheDocument()
+    expect(bootstrapFolderCommandsFromPackageJson).toHaveBeenCalledWith(
+      1,
+      "/repo"
+    )
   })
 })

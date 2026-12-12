@@ -134,18 +134,24 @@ export function CommandDropdown() {
   // for a previous folder or a superseded refresh can't overwrite newer state.
   const loadEpochRef = useRef(0)
 
+  // Reads the folder's commands again, `package.json` included: a script added
+  // since they were first imported shows up here. The host only ever adds a
+  // script it has not imported before, so a command the user deleted stays
+  // deleted.
   const refreshCommands = useCallback(async () => {
     if (!folderId) return
     const epoch = (loadEpochRef.current += 1)
     setGlobalCommands(listGlobalCommands())
     try {
-      const list = await listFolderCommands(folderId)
+      const list = folderPath
+        ? await bootstrapFolderCommandsFromPackageJson(folderId, folderPath)
+        : await listFolderCommands(folderId)
       if (epoch !== loadEpochRef.current) return
       setCommands(list)
     } catch (err) {
       console.error("Failed to load commands:", err)
     }
-  }, [folderId])
+  }, [folderId, folderPath])
 
   useEffect(() => {
     if (!folderId) return
@@ -197,6 +203,26 @@ export function CommandDropdown() {
     window.addEventListener("storage", onStorage)
     return () => window.removeEventListener("storage", onStorage)
   }, [])
+
+  // The list is read once per folder (the effect above), so read it again
+  // whenever the user comes back to the window: a command added meanwhile —
+  // by another window, or by a script an agent put in `package.json` — is
+  // there without a reload.
+  useEffect(() => {
+    if (!folderId) return
+    const refresh = () => {
+      void refreshCommands()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh()
+    }
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [folderId, refreshCommands])
 
   const runCommand = useCallback(
     async (cmd: FolderCommand) => {
@@ -350,7 +376,11 @@ export function CommandDropdown() {
         // `--muted`, so a `bg-muted`/`bg-accent` hover would be invisible against
         // it in light mode.
         <div className="group/cmd flex items-center rounded-4xl text-xs transition-colors hover:bg-foreground/10">
-          <DropdownMenu>
+          <DropdownMenu
+            onOpenChange={(open) => {
+              if (open) void refreshCommands()
+            }}
+          >
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
