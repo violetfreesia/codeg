@@ -10165,6 +10165,7 @@ pub fn agent_reads_own_mcp_config(agent_type: AgentType) -> bool {
             | AgentType::Trae
             | AgentType::CommandCode
             | AgentType::OpenCode
+            | AgentType::Pi
     )
 }
 
@@ -10410,6 +10411,13 @@ fn load_mcp_servers_for_agent_with_env(
     // 2.2.0). The override is rebuilt from the wire fields alone, so forwarding
     // the file's servers would only drop their `codemode`, timeouts, `cwd` and
     // OAuth settings.
+    //
+    // pi joins it: the pi child pi-acp spawns reads `<agent-dir>/mcp.json`
+    // (`~/.pi/agent/mcp.json`) itself when a session starts, and codeg's MCP
+    // settings UI writes that file. A server registered over the wire by the
+    // `pi-acp-mcp` extension would then be mounted beside the file's copy —
+    // and a file entry of the same name takes precedence, so the wire copy
+    // would only shadow it with one rebuilt from the wire fields alone.
     if agent_reads_own_mcp_config(agent_type) {
         return Vec::new();
     }

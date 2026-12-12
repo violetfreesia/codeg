@@ -166,15 +166,11 @@ pub fn spec(app: McpAppType) -> AgentSpec {
         ),
         McpAppType::Antigravity => (ALL_TRANSPORTS, AgentFile, DisableFlag::NONE, false),
         McpAppType::Kiro => (NO_SSE, AgentFile, DisableFlag::disabled_true(), false),
-        // Listed only, like OpenClaw. pi reads this file itself since 0.99
-        // (before that, only a third-party extension did) and leaves out a
-        // server with `enabled: false`.
-        McpAppType::Pi => (
-            ALL_TRANSPORTS,
-            AgentFile,
-            DisableFlag::enabled_false(),
-            true,
-        ),
+        // pi reads this file itself (`<agent-dir>/mcp.json`, since 1.8.0), so
+        // codeg writes it and forwards nothing over the wire (see
+        // `session::servers_for_session`). pi rejects SSE outright, and turns
+        // a server off with `enabled: false` (its `docs/mcp.md`, 1.9.1).
+        McpAppType::Pi => (NO_SSE, AgentFile, DisableFlag::enabled_false(), false),
         McpAppType::ZCode => (
             STDIO_ONLY,
             CodegSession,
@@ -674,9 +670,14 @@ mod tests {
                 );
             }
         }
-        // The two listed-only agents get nothing from codeg either way.
+        // The one listed-only agent gets nothing from codeg either way.
         assert!(spec(McpAppType::OpenClaw).scan_only);
-        assert!(spec(McpAppType::Pi).scan_only);
         assert!(!crate::acp::registry::get_agent_meta(AgentType::OpenClaw).supports_mcp);
+        // pi reads the file codeg writes, so its servers never travel over
+        // the wire.
+        assert!(!spec(McpAppType::Pi).scan_only);
+        assert!(crate::acp::connection::agent_reads_own_mcp_config(
+            AgentType::Pi
+        ));
     }
 }
