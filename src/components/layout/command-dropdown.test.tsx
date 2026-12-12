@@ -49,24 +49,26 @@ vi.mock("@/contexts/terminal-context", () => ({
     tabs: h.tabs,
   }),
 }))
+/** The folder's one "dev" command (`command`), as its host lists it. */
+function devCommand(): FolderCommand {
+  return {
+    id: 5,
+    folder_id: 1,
+    name: "dev",
+    command: h.command,
+    sort_order: 0,
+    run_local: h.isLocal,
+    created_at: "",
+    updated_at: "",
+  }
+}
+
 vi.mock("@/lib/api", () => ({
-  listFolderCommands: vi.fn(
-    async () =>
-      h.hostCommands ?? [
-        {
-          id: 5,
-          folder_id: 1,
-          name: "dev",
-          command: h.command,
-          sort_order: 0,
-          run_local: h.isLocal,
-          created_at: "",
-          updated_at: "",
-        },
-      ]
-  ),
+  listFolderCommands: vi.fn(async () => h.hostCommands ?? [devCommand()]),
+  // The folder's commands as `package.json` leaves them — the first read goes
+  // through here too; null for what its host lists.
   bootstrapFolderCommandsFromPackageJson: vi.fn(
-    async () => h.importedCommands ?? []
+    async () => h.importedCommands ?? h.hostCommands ?? [devCommand()]
   ),
   runLocalCommand: h.runLocal,
   terminalStop: h.stop,
@@ -346,16 +348,27 @@ describe("CommandDropdown", () => {
     expect(await screen.findByText("addCommand")).toBeInTheDocument()
   })
 
+  it("reads the folder's package.json when the folder opens", async () => {
+    h.importedCommands = [namedCommand(6, "ext:types", "pnpm run ext:types")]
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    expect(bootstrapFolderCommandsFromPackageJson).toHaveBeenCalledWith(
+      1,
+      "/repo"
+    )
+    expect(screen.getByText("ext:types")).toBeInTheDocument()
+  })
+
   it("reads the folder's commands again, package.json included, when the window regains focus", async () => {
-    // The folder already shows "dev"; its package.json has gained a script
-    // since, which the host imports on the next read.
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    // The project's package.json has gained a script since the folder's
+    // commands were last read.
     h.importedCommands = [
       namedCommand(5, "dev", "pnpm dev"),
       namedCommand(6, "ext:types", "pnpm run ext:types"),
     ]
-    render(<CommandDropdown />)
-    await screen.findByTitle("runCommandTitle")
-    expect(bootstrapFolderCommandsFromPackageJson).not.toHaveBeenCalled()
+    vi.mocked(bootstrapFolderCommandsFromPackageJson).mockClear()
 
     act(() => {
       window.dispatchEvent(new Event("focus"))
@@ -371,13 +384,13 @@ describe("CommandDropdown", () => {
   })
 
   it("reads the folder's commands again when its menu opens", async () => {
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
     h.importedCommands = [
       namedCommand(5, "dev", "pnpm dev"),
       namedCommand(6, "ext:types", "pnpm run ext:types"),
     ]
-    render(<CommandDropdown />)
-    await screen.findByTitle("runCommandTitle")
-    expect(bootstrapFolderCommandsFromPackageJson).not.toHaveBeenCalled()
+    vi.mocked(bootstrapFolderCommandsFromPackageJson).mockClear()
 
     openMenu(screen.getByText("dev"))
     expect(await screen.findByText("ext:types")).toBeInTheDocument()
