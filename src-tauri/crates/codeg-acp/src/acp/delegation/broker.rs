@@ -77,12 +77,14 @@ use crate::acp::delegation::live_reply::{ChildLiveReplyLookup, NoopChildLiveRepl
 use crate::acp::delegation::meta_writer::{
     build_delegation_meta, is_synthetic_parent_tool_use_id, DelegationMetaWriter, NoopMetaWriter,
 };
+use crate::acp::delegation::options::{self};
 use crate::acp::delegation::spawner::{ConnectionSpawner, DelegationLink, SpawnerError};
 use crate::acp::agent_mentions::render_assistant_brief;
 use crate::acp::delegation::assistants::{AssistantLookup, AssistantRosterEntry, NoAssistants};
 use crate::acp::delegation::types::{
-    AgentDelegationDefaults, AssistantRef, BlockedKind, BlockedOn, DelegationAgentDefaults,
-    DelegationAssistant, DelegationError, DelegationOutcome, DelegationProgress,
+    option_error_codes, AgentDelegationDefaults, AgentOptionsReport, AssistantRef, BlockedKind,
+    BlockedOn, DelegationAgentDefaults, DelegationAssistant, DelegationError,
+    DelegationOptionError, DelegationOutcome, DelegationOverrides, DelegationProgress,
     DelegationRequest, DelegationSuccess, DelegationTaskReport, ResumeDelegationRequest,
     TaskStatus,
 };
@@ -1131,6 +1133,7 @@ fn report_from_outcome(
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1143,6 +1146,16 @@ fn report_err(
 ) -> DelegationTaskReport {
     let outcome = DelegationOutcome::from_err(err, child_conversation_id);
     report_from_outcome(None, Some(agent_type), &outcome, None)
+}
+
+/// The refusal for a probe of an agent's options that did not answer.
+fn probe_error(agent_type: AgentType, err: SpawnerError) -> DelegationOptionError {
+    let code = match &err {
+        SpawnerError::ProbeTimedOut => option_error_codes::AGENT_PROBE_TIMEOUT,
+        SpawnerError::AgentDisabled(_) => option_error_codes::AGENT_DISABLED,
+        _ => option_error_codes::AGENT_PROBE_FAILED,
+    };
+    DelegationOptionError::plain(code, err.to_string()).for_agent(agent_type)
 }
 
 /// The `Running` ack returned by `start_delegation` for a backgrounded task.
@@ -1173,6 +1186,7 @@ fn running_ack(
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1277,6 +1291,7 @@ fn resume_ack(
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1310,6 +1325,7 @@ fn not_resumable_report(
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1507,6 +1523,7 @@ fn running_report(task_id: &str, task: &RunningTask) -> DelegationTaskReport {
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
     .with_assistant(task.assistant.as_ref())
 }
@@ -1547,6 +1564,7 @@ fn completed_report(task_id: &str, c: &CompletedTask) -> DelegationTaskReport {
         assistant_name: None,
         bot: None,
         progress: c.progress.clone(),
+        error: None,
     }
     .with_assistant(c.assistant.as_ref())
 }
@@ -1572,6 +1590,7 @@ fn unknown_report(task_id: &str) -> DelegationTaskReport {
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1613,6 +1632,7 @@ fn db_report(task_id: &str, rec: &ChildStatusRecord, stranded: bool) -> Delegati
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
     .with_assistant(rec.assistant.as_ref())
 }
@@ -2912,6 +2932,137 @@ impl DelegationBroker {
         }
     }
 
+    /// Whether `parent_conversation_id` may start a delegation right now: the
+    /// feature is on, and a child under it would sit inside the depth limit.
+    ///
+    /// The one policy both doors share — `delegate_to_agent` and
+    /// `get_agent_options` — so an agent can never be inspected for a
+    /// delegation it would not be allowed to make.
+    async fn check_dispatch_allowed(
+        &self,
+        parent_conversation_id: i32,
+        cfg: &DelegationConfig,
+    ) -> Result<(), DelegationError> {
+        if !cfg.enabled {
+            return Err(DelegationError::Canceled {
+                reason: "delegation disabled".into(),
+            });
+        }
+        // Walk up to `limit + 1` so we know whether the *new* child would sit
+        // at >= limit. Cycles/dead chains saturate at the cap.
+        let lookup = self.depth_lookup.clone();
+        let parent_depth = crate::acp::delegation::depth::compute_depth(
+            parent_conversation_id,
+            |id| {
+                let lookup = lookup.clone();
+                async move { lookup.parent_of(id).await }
+            },
+            cfg.depth_limit + 1,
+        )
+        .await?;
+        // The child the broker is about to create would sit at
+        // `parent_depth + 1`. Reject only when the *child* depth would strictly
+        // exceed the limit; a child sitting exactly at `depth_limit` is allowed.
+        if parent_depth + 1 > cfg.depth_limit {
+            return Err(DelegationError::DepthLimitExceeded {
+                current_depth: parent_depth,
+                limit: cfg.depth_limit,
+            });
+        }
+        Ok(())
+    }
+
+    /// What a delegation target offers, for `get_agent_options`: the models it
+    /// can run, the thinking levels of one of them (the one named in `model`,
+    /// otherwise its own current model), and what a delegation that names
+    /// neither would run with.
+    ///
+    /// `assistant` is the assistant the call named, when it named one: the
+    /// agent probed is then THAT assistant's agent, and the reported defaults
+    /// are the assistant's own selection. `refresh` skips the probe cache.
+    ///
+    /// Refuses — rather than answering from a probe that could not apply the
+    /// requested model — when the model is not one the target offers: the
+    /// thinking levels in such a snapshot belong to whatever model the session
+    /// actually runs, and reporting them as the requested model's would send
+    /// the delegating agent off on a guess.
+    pub async fn describe_agent_options(
+        &self,
+        parent_conversation_id: i32,
+        agent_type: AgentType,
+        assistant: Option<&DelegationAssistant>,
+        working_dir: Option<String>,
+        model: Option<String>,
+        refresh: bool,
+    ) -> Result<AgentOptionsReport, Box<DelegationOptionError>> {
+        let cfg = self.config_snapshot().await;
+        self.check_dispatch_allowed(parent_conversation_id, &cfg)
+            .await
+            .map_err(|e| {
+                // The depth refusal keeps the code a failed delegation already
+                // carries (`depth_limit`), so one word means one thing.
+                let code = match &e {
+                    DelegationError::DepthLimitExceeded { .. } => "depth_limit",
+                    _ => option_error_codes::DELEGATION_DISABLED,
+                };
+                Box::new(DelegationOptionError::plain(code, e.to_string()).for_agent(agent_type))
+            })?;
+        let mapping = match options::static_mapping(agent_type) {
+            Some(mapping) => mapping,
+            None => {
+                let (snapshot, _) = self
+                    .spawner
+                    .describe_options(agent_type, working_dir.clone(), BTreeMap::new(), false)
+                    .await
+                    .map_err(|e| Box::new(probe_error(agent_type, e)))?;
+                options::mapping_from_options(&snapshot.config_options)
+            }
+        };
+        // The model is applied on the probe session through the id this agent
+        // exposes, so the options it derives from the model (thinking levels)
+        // answer for the requested one. An agent with no model selector cannot
+        // be asked about one.
+        let mut preferred = BTreeMap::new();
+        if let Some(model) = &model {
+            let Some(id) = &mapping.model_config_id else {
+                return Err(options::resolve(
+                    agent_type,
+                    &mapping,
+                    &DelegationOverrides {
+                        model: Some(model.clone()),
+                        thinking: None,
+                    },
+                )
+                .err()
+                .unwrap_or_else(|| {
+                    Box::new(DelegationOptionError::plain(
+                        option_error_codes::MODEL_NOT_SUPPORTED,
+                        format!("{agent_type} exposes no model selector"),
+                    ))
+                }));
+            };
+            preferred.insert(id.clone(), model.clone());
+        }
+        let (snapshot, cached) = self
+            .spawner
+            .describe_options(agent_type, working_dir, preferred, refresh)
+            .await
+            .map_err(|e| Box::new(probe_error(agent_type, e)))?;
+        let defaults = match assistant {
+            Some(a) => Some(&a.agent_options),
+            None => cfg.agent_defaults.get(&agent_type).map(|d| &d.options),
+        };
+        options::build_report(
+            agent_type,
+            assistant.and_then(|a| a.bot_uid.clone()),
+            &snapshot,
+            &mapping,
+            defaults,
+            model.as_deref(),
+            cached,
+        )
+    }
+
     /// If this in-flight setup has been flagged canceled by a parent cancel,
     /// deregister it and return true. One lock acquisition; used at the
     /// pre-spawn / post-spawn checkpoints in `handle_request`.
@@ -3120,50 +3271,12 @@ impl DelegationBroker {
                 .await;
         }
         let cfg = self.config_snapshot().await;
-        if !cfg.enabled {
-            self.drop_inflight(inflight_id).await;
-            return report_err(
-                req.agent_type,
-                DelegationError::Canceled {
-                    reason: "delegation disabled".into(),
-                },
-                None,
-            );
-        }
-
-        // --- Depth pre-check ----------------------------------------------------
-        // We walk up to `limit + 1` so we know whether the *new* child would
-        // sit at >= limit. Cycles/dead chains saturate at the cap.
-        let lookup = self.depth_lookup.clone();
-        let parent_depth = match crate::acp::delegation::depth::compute_depth(
-            req.parent_conversation_id,
-            |id| {
-                let lookup = lookup.clone();
-                async move { lookup.parent_of(id).await }
-            },
-            cfg.depth_limit + 1,
-        )
-        .await
+        if let Err(e) = self
+            .check_dispatch_allowed(req.parent_conversation_id, &cfg)
+            .await
         {
-            Ok(d) => d,
-            Err(e) => {
-                self.drop_inflight(inflight_id).await;
-                return report_err(req.agent_type, e, None);
-            }
-        };
-        // The child the broker is about to create would sit at `parent_depth + 1`.
-        // Reject only when the *child* depth would strictly exceed the limit;
-        // a child sitting exactly at `depth_limit` is allowed.
-        if parent_depth + 1 > cfg.depth_limit {
             self.drop_inflight(inflight_id).await;
-            return report_err(
-                req.agent_type,
-                DelegationError::DepthLimitExceeded {
-                    current_depth: parent_depth,
-                    limit: cfg.depth_limit,
-                },
-                None,
-            );
+            return report_err(req.agent_type, e, None);
         }
 
         // --- Source ------------------------------------------------------------
@@ -12639,7 +12752,6 @@ mod tests {
         assert_eq!(ack.assistant_id, None);
         assert!(mock.resume_send_args.lock().await[0].brief.is_none());
     }
-
     // -- agent instances -----------------------------------------------------
 
     fn instance(raw: &str) -> AgentInstanceId {
@@ -13188,5 +13300,207 @@ mod tests {
                 assert_eq!(stop.state, state);
             }
         }
+    }
+
+    fn select_option(
+        id: &str,
+        category: Option<&str>,
+        current: &str,
+        values: &[&str],
+    ) -> crate::acp::types::SessionConfigOptionInfo {
+        use crate::acp::types::{
+            SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
+            SessionConfigSelectOptionInfo,
+        };
+        SessionConfigOptionInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: None,
+            category: category.map(str::to_string),
+            kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                current_value: current.to_string(),
+                options: values
+                    .iter()
+                    .map(|v| SessionConfigSelectOptionInfo {
+                        value: v.to_string(),
+                        name: v.to_string(),
+                        description: None,
+                        reasoning_efforts: None,
+                    })
+                    .collect(),
+                groups: Vec::new(),
+            }),
+            recommended_value: None,
+        }
+    }
+
+    fn pi_snapshot(
+        model: &str,
+        thinking: &str,
+        unapplied: &[&str],
+    ) -> crate::acp::types::AgentOptionsSnapshot {
+        crate::acp::types::AgentOptionsSnapshot {
+            config_options: vec![
+                select_option("model", Some("model"), model, &["a/one", "b/two"]),
+                select_option(
+                    "thought_level",
+                    Some("thought_level"),
+                    thinking,
+                    &["low", "high"],
+                ),
+            ],
+            unapplied_config_ids: unapplied.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Broker wired with a MockSpawner, delegation on, and (optionally) the
+    /// per-agent defaults a delegation would otherwise inherit.
+    async fn selection_harness(
+        agent_defaults: BTreeMap<AgentType, AgentDelegationDefaults>,
+    ) -> (Arc<MockSpawner>, DelegationBroker) {
+        let mock = Arc::new(MockSpawner::new());
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        let agent_defaults = agent_defaults
+            .into_iter()
+            .map(|(k, v)| (k, DelegationAgentDefaults::from(v)))
+            .collect();
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                depth_limit: 8,
+                agent_defaults,
+                ..DelegationConfig::default()
+            })
+            .await;
+        (mock, broker)
+    }
+
+    #[tokio::test]
+    async fn describing_a_target_reports_its_models_levels_and_defaults() {
+        let defaults = BTreeMap::from([(
+            AgentType::Pi,
+            AgentDelegationDefaults {
+                mode_id: None,
+                config_values: BTreeMap::from([("model".to_string(), "b/two".to_string())]),
+            },
+        )]);
+        let (mock, broker) = selection_harness(defaults).await;
+        mock.queue_describe(Ok((pi_snapshot("a/one", "low", &[]), true)))
+            .await;
+
+        let report = broker
+            .describe_agent_options(1, AgentType::Pi, None, Some("/repo".into()), None, false)
+            .await
+            .expect("described");
+        assert_eq!(report.agent_type, AgentType::Pi);
+        assert_eq!(report.models.len(), 2);
+        assert_eq!(report.models[1].id, "b/two");
+        // The configured delegation default, not the agent's own pick.
+        assert_eq!(report.defaults.model.as_deref(), Some("b/two"));
+        assert_eq!(report.defaults.thinking.as_deref(), Some("low"));
+        let thinking = report.thinking.expect("levels");
+        assert_eq!(thinking.model, "a/one");
+        assert_eq!(thinking.levels, vec!["low", "high"]);
+        assert!(report.capabilities.model && report.capabilities.thinking);
+        assert!(report.cached);
+        // No model was named, so the probe ran with nothing applied.
+        let describe = mock.describe_args.lock().await[0].clone();
+        assert!(describe.preferred_config_values.is_empty());
+        assert_eq!(describe.working_dir.as_deref(), Some("/repo"));
+    }
+
+    #[tokio::test]
+    async fn describing_one_model_asks_the_probe_to_switch_to_it() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_describe(Ok((pi_snapshot("b/two", "high", &[]), false)))
+            .await;
+        let report = broker
+            .describe_agent_options(1, AgentType::Pi, None, None, Some("b/two".into()), true)
+            .await
+            .expect("described");
+        let describe = mock.describe_args.lock().await[0].clone();
+        assert_eq!(describe.preferred_config_values["model"], "b/two");
+        assert!(describe.refresh);
+        // The levels answered belong to the model that was asked about.
+        assert_eq!(report.thinking.unwrap().model, "b/two");
+        assert!(!report.cached);
+    }
+
+    #[tokio::test]
+    async fn describing_a_model_the_target_does_not_offer_is_refused() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_describe(Ok((pi_snapshot("a/one", "low", &["model"]), false)))
+            .await;
+        let err = broker
+            .describe_agent_options(1, AgentType::Pi, None, None, Some("nope".into()), false)
+            .await
+            .expect_err("refused");
+        assert_eq!(err.code, "invalid_model");
+        assert_eq!(err.available, vec!["a/one", "b/two"]);
+    }
+
+    #[tokio::test]
+    async fn describing_an_assistant_reports_its_own_defaults() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_describe(Ok((pi_snapshot("a/one", "low", &[]), false)))
+            .await;
+        let assistant = DelegationAssistant {
+            id: 3,
+            bot_uid: Some("uid-1".into()),
+            name: "Reviewer".into(),
+            agent_options: AgentDelegationDefaults {
+                mode_id: None,
+                config_values: BTreeMap::from([("thought_level".to_string(), "high".to_string())]),
+            },
+            instructions: String::new(),
+            avatar: None,
+        };
+        let report = broker
+            .describe_agent_options(1, AgentType::Pi, Some(&assistant), None, None, false)
+            .await
+            .expect("described");
+        assert_eq!(report.bot.as_deref(), Some("uid-1"));
+        assert_eq!(report.defaults.thinking.as_deref(), Some("high"));
+        assert_eq!(report.defaults.model.as_deref(), Some("a/one"));
+    }
+
+    #[tokio::test]
+    async fn describing_is_refused_while_delegation_is_off() {
+        let mock = Arc::new(MockSpawner::new());
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        let err = broker
+            .describe_agent_options(1, AgentType::Pi, None, None, None, false)
+            .await
+            .expect_err("refused");
+        assert_eq!(err.code, "delegation_disabled");
+        assert!(mock.describe_args.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn describing_is_refused_beyond_the_depth_limit() {
+        // A parent that is itself a child at the limit may not delegate, so it
+        // may not inspect a target for a delegation either.
+        let mock = Arc::new(MockSpawner::new());
+        let broker = DelegationBroker::new(
+            mock.clone() as Arc<dyn ConnectionSpawner>,
+            Arc::new(MockDepth(vec![(1, None), (2, Some(1))])) as Arc<dyn ConversationDepthLookup>,
+        );
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                depth_limit: 1,
+                ..DelegationConfig::default()
+            })
+            .await;
+        let err = broker
+            .describe_agent_options(2, AgentType::Pi, None, None, None, false)
+            .await
+            .expect_err("refused");
+        assert_eq!(err.code, "depth_limit");
+        assert!(err.message.contains("depth limit"), "{}", err.message);
+        assert!(mock.describe_args.lock().await.is_empty());
     }
 }

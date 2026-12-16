@@ -8704,6 +8704,11 @@ pub struct ConnectionManagerSpawner {
     pub manager: Arc<ConnectionManager>,
     pub db: Arc<AppDatabase>,
     pub data_dir: Arc<PathBuf>,
+    /// What a probe of an agent's options answered last, and for how long it
+    /// stands (see `delegation::options_cache`). Shared by every clone, so a
+    /// burst of `get_agent_options` calls — or delegations that must resolve
+    /// an unknown agent's option ids — starts one agent, not one each.
+    pub options_cache: Arc<crate::acp::delegation::options_cache::AgentOptionsCache>,
 }
 
 #[async_trait::async_trait]
@@ -9084,6 +9089,70 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
             .cancel(&self.db.conn, conn_id)
             .await
             .map_err(|e| crate::acp::delegation::spawner::SpawnerError::Cancel(e.to_string()))
+    }
+
+    async fn describe_options(
+        &self,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        refresh: bool,
+    ) -> Result<
+        (crate::acp::types::AgentOptionsSnapshot, bool),
+        crate::acp::delegation::spawner::SpawnerError,
+    > {
+        use crate::acp::delegation::options_cache::AgentOptionsCacheKey;
+        use crate::acp::delegation::spawner::SpawnerError;
+        // A switched-off agent is refused here with its own error rather than
+        // through the launch env's generic message, so the caller can say
+        // "that agent is disabled" instead of "the probe failed".
+        let setting =
+            crate::db::service::agent_setting_service::get_by_agent_type(&self.db.conn, agent_type)
+                .await
+                .map_err(|e| SpawnerError::Probe(e.to_string()))?;
+        if setting.as_ref().is_some_and(|s| !s.enabled) {
+            return Err(SpawnerError::AgentDisabled(agent_type.to_string()));
+        }
+        // The agent's settings row is the part of a launch environment codeg
+        // can fingerprint cheaply: when it changes, the cached answer stops
+        // being about the same agent. Everything else (the agent's own config
+        // file, a provider's catalog) is covered by the cache's TTL and by
+        // `refresh`.
+        let revision = match &setting {
+            Some(s) => format!(
+                "{}:{}",
+                s.updated_at.timestamp_millis(),
+                s.model_provider_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_default()
+            ),
+            None => "unset".to_string(),
+        };
+        let key = AgentOptionsCacheKey {
+            agent_type,
+            working_dir: working_dir.clone(),
+            preferred_config_values: preferred_config_values.clone(),
+            revision,
+        };
+        let (snapshot, cached) = self
+            .options_cache
+            .get_or_probe(key, refresh, || async {
+                crate::commands::acp::acp_describe_agent_options_core(
+                    &self.manager,
+                    &self.db,
+                    self.data_dir.as_path(),
+                    agent_type,
+                    working_dir,
+                    preferred_config_values,
+                )
+                .await
+                .map_err(|e| match e {
+                    AcpError::ProbeTimedOut => SpawnerError::ProbeTimedOut,
+                    other => SpawnerError::Probe(other.to_string()),
+                })
+            })
+            .await?;
+        Ok((snapshot, cached))
     }
 
     async fn disconnect(
@@ -10695,6 +10764,7 @@ mod tests {
             manager: Arc::clone(&mgr),
             db: Arc::new(db),
             data_dir: Arc::new(data_dir.path().to_path_buf()),
+            options_cache: Default::default(),
         };
         let resumed = spawner
             .spawn_for_resume(

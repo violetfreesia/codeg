@@ -767,6 +767,11 @@ pub struct DelegationTaskReport {
     /// tool, or the session it ran in is no longer in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<DelegationProgress>,
+    /// Why an explicitly selected model / thinking level was refused, when
+    /// that is what failed the task. Carries the values the target would have
+    /// accepted, so the delegating agent can pick one and try again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<DelegationOptionError>,
 }
 
 impl DelegationTaskReport {

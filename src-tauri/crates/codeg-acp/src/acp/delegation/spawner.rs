@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use codeg_protocol::agent::AgentInstanceId;
 
+use crate::acp::types::AgentOptionsSnapshot;
 use crate::models::agent::AgentType;
 
 pub use super::link::{AssistantLink, DelegationLink};
@@ -29,6 +30,16 @@ pub enum SpawnerError {
     Disconnect(String),
     #[error("cancel failed: {0}")]
     Cancel(String),
+    /// The target's options could not be read (not installed, launch failed,
+    /// the agent answered with an error).
+    #[error("agent options probe failed: {0}")]
+    Probe(String),
+    /// The target never published its options within the probe budget.
+    #[error("agent options probe timed out")]
+    ProbeTimedOut,
+    /// The target is switched off in settings.
+    #[error("{0} is disabled in settings")]
+    AgentDisabled(String),
 }
 
 /// Result of [`ConnectionSpawner::spawn_for_resume`]: the connection now
@@ -209,6 +220,27 @@ pub trait ConnectionSpawner: Send + Sync {
     /// calling on a connection with nothing in flight is a no-op success.
     async fn cancel(&self, conn_id: &str) -> Result<(), SpawnerError>;
 
+    /// Read what `agent_type` offers — its models, its thinking levels, its
+    /// options — by starting a throwaway session, exactly as a delegation
+    /// would launch one. `preferred_config_values` are applied on that
+    /// session BEFORE the snapshot is read, so an option the agent derives
+    /// from another (per-model thinking levels) answers for the requested
+    /// selection. `refresh` skips a cached answer.
+    ///
+    /// The bool says whether the answer was already cached. A failed probe is
+    /// never cached.
+    ///
+    /// The production impl also uses this to resolve an agent's option ids
+    /// before a delegation that names a model for it — so an unknown agent
+    /// costs one probe, cached, not one per delegation.
+    async fn describe_options(
+        &self,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        refresh: bool,
+    ) -> Result<(AgentOptionsSnapshot, bool), SpawnerError>;
+
     /// Tear down the child connection. Always called after the broker has
     /// resolved (or failed) the pending call, to enforce v1's one-shot
     /// semantics.
@@ -261,6 +293,12 @@ pub mod mock {
         /// exercise a parent cancel landing in the spawn window. `None`
         /// (default) = no gate, return immediately.
         pub spawn_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        /// Queued results for `describe_options`; recorded calls land in
+        /// `describe_args`. An unqueued call fails loudly — a broker test that
+        /// reaches the probe without staging it is a test asserting the wrong
+        /// thing.
+        pub describe_results: Mutex<VecDeque<Result<(AgentOptionsSnapshot, bool), SpawnerError>>>,
+        pub describe_args: Mutex<Vec<DescribeCallArgs>>,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +342,14 @@ pub mod mock {
         pub brief: Option<String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DescribeCallArgs {
+        pub agent_type: AgentType,
+        pub working_dir: Option<String>,
+        pub preferred_config_values: BTreeMap<String, String>,
+        pub refresh: bool,
+    }
+
     impl MockSpawner {
         pub fn new() -> Self {
             Self::default()
@@ -329,6 +375,10 @@ pub mod mock {
 
         pub async fn queue_resume_spawn(&self, r: Result<ResumedSpawn, SpawnerError>) {
             self.resume_spawn_results.lock().await.push_back(r);
+        }
+
+        pub async fn queue_describe(&self, r: Result<(AgentOptionsSnapshot, bool), SpawnerError>) {
+            self.describe_results.lock().await.push_back(r);
         }
 
         pub async fn queue_resume_send(&self, r: Result<(), SpawnerError>) {
@@ -524,6 +574,26 @@ pub mod mock {
                 .lock()
                 .await
                 .contains(&conversation_id)
+        }
+
+        async fn describe_options(
+            &self,
+            agent_type: AgentType,
+            working_dir: Option<String>,
+            preferred_config_values: BTreeMap<String, String>,
+            refresh: bool,
+        ) -> Result<(AgentOptionsSnapshot, bool), SpawnerError> {
+            self.describe_args.lock().await.push(DescribeCallArgs {
+                agent_type,
+                working_dir,
+                preferred_config_values,
+                refresh,
+            });
+            self.describe_results
+                .lock()
+                .await
+                .pop_front()
+                .unwrap_or_else(|| Err(SpawnerError::Probe("no queued describe result".into())))
         }
 
         async fn cancel(&self, conn_id: &str) -> Result<(), SpawnerError> {

@@ -21,6 +21,9 @@
 //!   * `call` — [`BrokerRequest`] for `delegate_to_agent`; returns a
 //!     [`BrokerResponse`] wrapping a `DelegationTaskReport` (a `Running` ack, or
 //!     a terminal report).
+//!   * `agent_options` — [`BrokerAgentOptionsRequest`] for `get_agent_options`;
+//!     returns a serialized `AgentOptionsOutcome` (the target's models and
+//!     thinking levels, or a refusal).
 //!   * `status` — [`BrokerStatusRequest`] for `get_delegation_status`. Carries a
 //!     `task_ids` list (one or many) and an optional `wait_ms` long-poll —
 //!     omitted is an immediate snapshot, an explicit `0` blocks until a task is
@@ -104,6 +107,21 @@ pub struct BrokerCancelRequest {
     pub external_handle: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Ask what a delegation target offers: the models it can run, the thinking
+/// levels of one of them, and what an unadorned delegation would use. Backs
+/// the `get_agent_options` MCP tool. Authenticated by the same per-launch
+/// `token`; like [`BrokerRequest`] it carries the raw `arguments` JSON, which
+/// the main process re-parses (the target exactly as `delegate_to_agent`
+/// would read it, so the two tools can never disagree about what a name
+/// means). Answered with a serialized
+/// [`super::types::AgentOptionsOutcome`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerAgentOptionsRequest {
+    pub token: String,
+    /// Raw `arguments` JSON from the MCP `tools/call` request.
+    pub input: Value,
 }
 
 /// Query the status (and, optionally, block briefly for the result) of one or
@@ -508,6 +526,7 @@ pub struct BrokerComputerActRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BrokerMessage {
     Call(BrokerRequest),
+    AgentOptions(BrokerAgentOptionsRequest),
     Cancel(BrokerCancelRequest),
     Status(BrokerStatusRequest),
     CancelTask(BrokerCancelTaskRequest),
@@ -849,6 +868,16 @@ pub async fn client_round_trip(
     req: &BrokerRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::Call(req.clone())).await
+}
+
+/// Dispatch a `get_agent_options` query and read back the serialized
+/// [`super::types::AgentOptionsOutcome`]. The round trip starts a real agent
+/// process when the answer is not cached, so it can be as slow as a launch.
+pub async fn client_agent_options_round_trip(
+    socket_path: &str,
+    req: &BrokerAgentOptionsRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::AgentOptions(req.clone())).await
 }
 
 /// Dispatch a `get_delegation_status` query and read back the

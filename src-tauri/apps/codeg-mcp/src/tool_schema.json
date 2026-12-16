@@ -48,6 +48,27 @@
     }
   },
   {
+    "name": "get_agent_options",
+    "description": "List the model IDs and thinking levels a delegation target offers: `agent_type` (or `bot`) names it, `model` lists that model's levels, `working_dir` where to probe, `refresh` skips the cache. Use the IDs exactly in delegate_to_agent.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent_type": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "working_dir": {
+          "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
     "name": "get_delegation_status",
     "description": "Returns tasks[] with task_id and status per ID: running, completed (with text), failed, canceled or unknown. Prefer waiting to repeated polls. Stay silent between calls unless input is needed. A wait returns when any task finishes or reports blocked_on. It also returns once a task has replied while something it started still runs; that reply is in its message. Tell the user about pending permissions, questions or plans, then wait again. Resume interrupted or canceled tasks with resume_delegation.",
     "inputSchema": {
