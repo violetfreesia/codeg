@@ -8699,6 +8699,12 @@ pub(crate) fn wrong_account(
     ))
 }
 
+/// How long a freshly (re)spawned child may take to publish its options before
+/// an explicit model / thinking selection is declared unconfirmed. The same
+/// budget the option probe gives a throwaway session: an agent that needs
+/// 8-10 s just to answer Initialize (Gemini) must not read as a failure.
+const CONFIG_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct ConnectionManagerSpawner {
     pub manager: Arc<ConnectionManager>,
@@ -9153,6 +9159,34 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
             })
             .await?;
         Ok((snapshot, cached))
+    }
+
+    async fn confirm_config(
+        &self,
+        conn_id: &str,
+        expected: &BTreeMap<String, String>,
+    ) -> Result<
+        crate::acp::delegation::options::ConfigConfirmation,
+        crate::acp::delegation::spawner::SpawnerError,
+    > {
+        use crate::acp::delegation::spawner::SpawnerError;
+        // The same wait the option probe uses: `selectors_ready`, plus the
+        // grace window for a straggling update. Establishment replays the
+        // preferred options BEFORE it reports ready, so a child that reports
+        // ready has already been asked — and the answer read here is the
+        // session's own, not what codeg hoped for.
+        let snapshot = self
+            .manager
+            .wait_for_session_options(conn_id, CONFIG_CONFIRM_TIMEOUT)
+            .await
+            .map_err(|e| match e {
+                AcpError::ProbeTimedOut => SpawnerError::ConfirmTimedOut,
+                other => SpawnerError::Confirm(other.to_string()),
+            })?;
+        Ok(crate::acp::delegation::options::confirm_against(
+            &snapshot.config_options,
+            expected,
+        ))
     }
 
     async fn disconnect(
@@ -11053,6 +11087,7 @@ mod tests {
                     parent_conversation_id: parent_id,
                     parent_tool_use_id: "pt-brief".into(),
                     delegation_call_id: "call-brief".into(),
+                    overrides: Default::default(),
                     assistant: Some(AssistantLink {
                         id: Some(3),
                         bot_uid: None,
@@ -12257,6 +12292,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: None,
                 agent_instance: None,
             }),

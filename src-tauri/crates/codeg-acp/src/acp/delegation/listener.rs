@@ -43,7 +43,7 @@ use crate::acp::delegation::transport::{
 };
 use crate::acp::delegation::assistants::assistant_not_found_message;
 use crate::acp::delegation::types::{
-    delegation_target_from_args, AgentOptionsOutcome, DelegationOptionError,
+    delegation_target_from_args, AgentOptionsOutcome, DelegationOptionError, DelegationOverrides,
     DelegationRequest, DelegationTarget, DelegationTargetError, DelegationTaskReport,
     ResumeDelegationRequest, TaskStatus,
 };
@@ -1682,6 +1682,10 @@ impl DelegationListener {
             external_handle: req.external_handle,
             assistant,
             asked: Some(asked),
+            // What the call explicitly selected for this task. Parsed by the
+            // one parser the lifecycle keys the parent-side `tool_call` with,
+            // so both sides of the correlation key see the same values.
+            overrides: DelegationOverrides::from_args(&req.input),
         };
         self.broker.start_delegation(delegation_req).await
     }
@@ -3044,6 +3048,7 @@ mod tests {
                 requested_working_dir: None,
                 external_handle: None,
                 assistant: None,
+                overrides: Default::default(),
                 asked: None,
             })
             .await;
@@ -3201,6 +3206,7 @@ mod tests {
                         requested_working_dir: None,
                         external_handle: None,
                         assistant: None,
+                        overrides: Default::default(),
                         asked: None,
                     })
                     .await
@@ -3307,6 +3313,7 @@ mod tests {
                 requested_working_dir: None,
                 external_handle: None,
                 assistant: None,
+                overrides: Default::default(),
                 asked: None,
             })
             .await;
@@ -3372,6 +3379,7 @@ mod tests {
                 requested_working_dir: None,
                 external_handle: None,
                 assistant: None,
+                overrides: Default::default(),
                 asked: None,
             })
             .await;
@@ -3586,6 +3594,7 @@ mod tests {
                     requested_working_dir: None,
                     external_handle: Some("h-1".into()),
                     assistant: None,
+                    overrides: Default::default(),
                     asked: None,
                 };
                 broker.handle_request(req).await
@@ -5783,6 +5792,49 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    /// A `delegate_to_agent` call's `model` / `thinking` reach the broker as
+    /// the call's explicit selection — trimmed, and absent when blank.
+    #[tokio::test]
+    async fn a_call_forwards_its_explicit_selection() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn".into())).await;
+        mock.queue_confirm(Ok(
+            crate::acp::delegation::options::ConfigConfirmation::Applied,
+        ))
+        .await;
+        mock.queue_send(Ok(42)).await;
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/tmp").await,
+            Some(1),
+        );
+        let report = listener
+            .process(
+                make_request(json!({
+                    "agent_type": "pi",
+                    "task": "x",
+                    "model": "  b/two  ",
+                    "thinking": "   ",
+                }))
+                .await,
+            )
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.preferred_config_values["model"], "b/two");
+        // A blank thinking level selects nothing.
+        assert!(!spawn.preferred_config_values.contains_key("thought_level"));
+        assert_eq!(
+            mock.send_args.lock().await[0]
+                .link
+                .overrides
+                .model
+                .as_deref(),
+            Some("b/two")
+        );
+        assert_eq!(mock.send_args.lock().await[0].link.overrides.thinking, None);
     }
 
     /// `get_agent_options` over the wire: the answer is the report, and a

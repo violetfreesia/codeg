@@ -77,7 +77,9 @@ use crate::acp::delegation::live_reply::{ChildLiveReplyLookup, NoopChildLiveRepl
 use crate::acp::delegation::meta_writer::{
     build_delegation_meta, is_synthetic_parent_tool_use_id, DelegationMetaWriter, NoopMetaWriter,
 };
-use crate::acp::delegation::options::{self};
+use crate::acp::delegation::options::{
+    self, ConfigConfirmation, DelegationOptionMapping, ResolvedOverrides,
+};
 use crate::acp::delegation::spawner::{ConnectionSpawner, DelegationLink, SpawnerError};
 use crate::acp::agent_mentions::render_assistant_brief;
 use crate::acp::delegation::assistants::{AssistantLookup, AssistantRosterEntry, NoAssistants};
@@ -1148,6 +1150,34 @@ fn report_err(
     report_from_outcome(None, Some(agent_type), &outcome, None)
 }
 
+/// The `Failed` report for an explicit model / thinking selection that could
+/// not be honored. It is a real tool result, not a transport error: the
+/// delegating agent reads the code, picks from `error.available`, and tries
+/// again — so it carries the structured refusal beside the message.
+fn override_failure_report(
+    task_id: Option<String>,
+    agent_type: AgentType,
+    child_conversation_id: Option<i32>,
+    error: DelegationOptionError,
+) -> DelegationTaskReport {
+    DelegationTaskReport {
+        task_id,
+        status: TaskStatus::Failed,
+        child_conversation_id,
+        agent_type: Some(agent_type),
+        text: None,
+        error_code: Some(error.code.clone()),
+        message: Some(error.message.clone()),
+        duration_ms: None,
+        blocked_on: None,
+        assistant_id: None,
+        assistant_name: None,
+        bot: None,
+        progress: None,
+        error: Some(error),
+    }
+}
+
 /// The refusal for a probe of an agent's options that did not answer.
 fn probe_error(agent_type: AgentType, err: SpawnerError) -> DelegationOptionError {
     let code = match &err {
@@ -1156,6 +1186,31 @@ fn probe_error(agent_type: AgentType, err: SpawnerError) -> DelegationOptionErro
         _ => option_error_codes::AGENT_PROBE_FAILED,
     };
     DelegationOptionError::plain(code, err.to_string()).for_agent(agent_type)
+}
+
+/// The refusal for a child that could not be confirmed to hold what the call
+/// explicitly selected. A child that never published its options in time is
+/// NOT a pass — an unconfirmed selection is an unapplied one.
+fn confirm_error(
+    agent_type: AgentType,
+    overrides: &DelegationOverrides,
+    err: SpawnerError,
+) -> DelegationOptionError {
+    let code = match &err {
+        SpawnerError::ConfirmTimedOut => option_error_codes::CONFIG_CONFIRMATION_TIMEOUT,
+        _ => option_error_codes::CONFIG_APPLY_FAILED,
+    };
+    DelegationOptionError {
+        code: code.to_string(),
+        message: format!("{err}. The task was not started."),
+        agent_type: Some(agent_type),
+        model: overrides.model.clone(),
+        requested: overrides
+            .thinking
+            .clone()
+            .or_else(|| overrides.model.clone()),
+        available: Vec::new(),
+    }
 }
 
 /// The `Running` ack returned by `start_delegation` for a backgrounded task.
@@ -1874,6 +1929,35 @@ pub struct DelegationMatchKey {
     pub target: crate::acp::delegation::types::DelegationTarget,
     pub task: String,
     pub working_dir: Option<String>,
+    /// The model and thinking level the call explicitly selected, read by the
+    /// same parser on both sides (`DelegationOverrides::from_args`). They are
+    /// part of the key for the same reason `working_dir` is: two parallel
+    /// calls that differ ONLY in the model they ask for ("review this PR" on
+    /// the cheap model and on the strong one) are two different tasks, and
+    /// without them in the key the second would claim the first's card.
+    pub model: Option<String>,
+    pub thinking: Option<String>,
+}
+
+impl DelegationMatchKey {
+    /// The key for a call that named `target` / `task` / `working_dir` and
+    /// explicitly selected `overrides` — the one place the two selection
+    /// fields are filled, so the broker's key can never drift from the
+    /// arguments the lifecycle keyed the same call by.
+    pub fn of(
+        target: crate::acp::delegation::types::DelegationTarget,
+        task: String,
+        working_dir: Option<String>,
+        overrides: &DelegationOverrides,
+    ) -> Self {
+        Self {
+            target,
+            task,
+            working_dir,
+            model: overrides.model.clone(),
+            thinking: overrides.thinking.clone(),
+        }
+    }
 }
 
 /// One captured parent-side `delegate_to_agent` tool_call awaiting its
@@ -2972,6 +3056,58 @@ impl DelegationBroker {
         Ok(())
     }
 
+    /// Turn a call's explicit `model` / `thinking` into the option ids and
+    /// values its child must hold.
+    ///
+    /// pi's ids are known (see `options::static_mapping`), so the common case
+    /// costs nothing. Any other agent is probed once — through the spawner's
+    /// cache — and mapped off what it actually advertises; an agent that
+    /// exposes no such selector is refused here, before anything is spawned.
+    async fn resolve_overrides(
+        &self,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        overrides: &DelegationOverrides,
+    ) -> Result<(DelegationOptionMapping, ResolvedOverrides), Box<DelegationOptionError>> {
+        let mapping = match options::static_mapping(agent_type) {
+            Some(mapping) => mapping,
+            None => {
+                let (snapshot, _) = self
+                    .spawner
+                    .describe_options(agent_type, working_dir, BTreeMap::new(), false)
+                    .await
+                    .map_err(|e| Box::new(probe_error(agent_type, e)))?;
+                options::mapping_from_options(&snapshot.config_options)
+            }
+        };
+        let resolved = options::resolve(agent_type, &mapping, overrides)?;
+        Ok((mapping, resolved))
+    }
+
+    /// Confirm on a freshly (re)spawned child that it holds every explicitly
+    /// selected value. `Err` is the refusal to hand back — the caller tears the
+    /// child down and never sends the task.
+    async fn confirm_explicit(
+        &self,
+        conn_id: &str,
+        agent_type: AgentType,
+        mapping: &DelegationOptionMapping,
+        overrides: &DelegationOverrides,
+        resolved: &ResolvedOverrides,
+    ) -> Result<(), Box<DelegationOptionError>> {
+        match self
+            .spawner
+            .confirm_config(conn_id, &resolved.expected)
+            .await
+        {
+            Ok(ConfigConfirmation::Applied) => Ok(()),
+            Ok(ConfigConfirmation::Mismatched(mismatches)) => Err(Box::new(
+                options::mismatch_error(agent_type, mapping, overrides, &mismatches),
+            )),
+            Err(e) => Err(Box::new(confirm_error(agent_type, overrides, e))),
+        }
+    }
+
     /// What a delegation target offers, for `get_agent_options`: the models it
     /// can run, the thinking levels of one of them (the one named in `model`,
     /// otherwise its own current model), and what a delegation that names
@@ -3159,11 +3295,12 @@ impl DelegationBroker {
                 // card. Drain it now (idempotent; the turn-end tombstone is the
                 // backstop if the ACP event hasn't registered yet).
                 if req.parent_tool_use_id.is_empty() {
-                    let key = DelegationMatchKey {
-                        target: req.target(),
-                        task: req.task.clone(),
-                        working_dir: req.requested_working_dir.clone(),
-                    };
+                    let key = DelegationMatchKey::of(
+                        req.target(),
+                        req.task.clone(),
+                        req.requested_working_dir.clone(),
+                        &req.overrides,
+                    );
                     let _ = self
                         .take_matching_tool_call(&req.parent_connection_id, &key)
                         .await;
@@ -3191,11 +3328,12 @@ impl DelegationBroker {
         // the parent UI's `parent_tool_use_id` binding). Falls back to a UUID
         // placeholder only when no id arrives within the wait budget.
         if req.parent_tool_use_id.is_empty() {
-            let match_key = DelegationMatchKey {
-                target: req.target(),
-                task: req.task.clone(),
-                working_dir: req.requested_working_dir.clone(),
-            };
+            let match_key = DelegationMatchKey::of(
+                req.target(),
+                req.task.clone(),
+                req.requested_working_dir.clone(),
+                &req.overrides,
+            );
             let claimed = self
                 .claim_pending_tool_call_with_brief_wait(&req.parent_connection_id, &match_key)
                 .await;
@@ -3250,6 +3388,17 @@ impl DelegationBroker {
                 }
                 if let Some(dir) = req.requested_working_dir.as_deref() {
                     raw_input.insert("working_dir".into(), serde_json::Value::String(dir.into()));
+                }
+                // What the call explicitly selected, so the reconstructed card
+                // reads like the call the host never showed.
+                if let Some(model) = req.overrides.model.as_deref() {
+                    raw_input.insert("model".into(), serde_json::Value::String(model.into()));
+                }
+                if let Some(thinking) = req.overrides.thinking.as_deref() {
+                    raw_input.insert(
+                        "thinking".into(),
+                        serde_json::Value::String(thinking.into()),
+                    );
                 }
                 self.meta_writer
                     .write_tool_call_identity(
@@ -3324,8 +3473,30 @@ impl DelegationBroker {
         // agent's own value). Otherwise pull the per-agent overrides from the
         // broker config (defaults to empty). Cloning is cheap — at most one
         // Option<String> and a small BTreeMap, consumed by value.
-        let (preferred_mode_id, preferred_config_values) =
+        let (preferred_mode_id, mut preferred_config_values) =
             launch_preferences(req.assistant.as_ref(), agent_defaults.map(|d| &d.options));
+        // What THIS call explicitly selected wins over every inherited value,
+        // and must be confirmed on the child before its first prompt. An agent
+        // whose option ids are not known without asking (everything but pi) is
+        // probed first — once, and cached — so the selection reaches the id
+        // that agent actually exposes.
+        let explicit = if req.overrides.is_empty() {
+            None
+        } else {
+            match self
+                .resolve_overrides(req.agent_type, req.working_dir.clone(), &req.overrides)
+                .await
+            {
+                Ok((mapping, resolved)) => {
+                    resolved.apply(&mut preferred_config_values);
+                    Some((mapping, resolved))
+                }
+                Err(e) => {
+                    self.drop_inflight(inflight_id).await;
+                    return override_failure_report(None, req.agent_type, None, *e);
+                }
+            }
+        };
         // Checkpoint #1 (opportunistic): if a parent cancel already landed
         // during the claim/depth phase, bail before spawning a child the parent
         // has abandoned. No child exists yet, so there's nothing to tear down.
@@ -3376,6 +3547,43 @@ impl DelegationBroker {
             );
         }
 
+        // --- Confirm an explicit selection on the child ------------------------
+        // The launch applies preferences leniently: a value the agent no longer
+        // offers is skipped with a log line, and a rejected one is logged and
+        // dropped. For a selection the delegating agent made on purpose that
+        // would be a silent substitution — a "run this on the cheap model" task
+        // quietly running on the expensive one — so the child is asked what it
+        // actually holds BEFORE its first prompt, and a child that does not hold
+        // it is torn down without ever being given the task.
+        if let Some((mapping, resolved)) = &explicit {
+            if let Err(e) = self
+                .confirm_explicit(
+                    &child_connection_id,
+                    req.agent_type,
+                    mapping,
+                    &req.overrides,
+                    resolved,
+                )
+                .await
+            {
+                let _ = self.spawner.disconnect(&child_connection_id).await;
+                self.drop_inflight(inflight_id).await;
+                return override_failure_report(None, req.agent_type, None, *e);
+            }
+            // Checkpoint #2b: a parent cancel that landed while the child was
+            // starting up — nothing has been sent yet, so disconnect only.
+            if self.take_inflight_cancel(inflight_id).await {
+                let _ = self.spawner.disconnect(&child_connection_id).await;
+                return report_err(
+                    req.agent_type,
+                    DelegationError::Canceled {
+                        reason: "parent canceled".into(),
+                    },
+                    None,
+                );
+            }
+        }
+
         // --- Send linked prompt ------------------------------------------------
         let call_id = uuid::Uuid::new_v4().to_string();
         // Bounded task label used by the started event and every meta write —
@@ -3391,6 +3599,9 @@ impl DelegationBroker {
             parent_conversation_id: req.parent_conversation_id,
             parent_tool_use_id: req.parent_tool_use_id.clone(),
             delegation_call_id: call_id.clone(),
+            // Persisted with the child row, so an interrupted task resumes on
+            // the model it was sent to rather than on today's defaults.
+            overrides: req.overrides.clone(),
             assistant: req
                 .assistant
                 .as_ref()
@@ -6275,6 +6486,7 @@ mod tests {
             requested_working_dir: None,
             external_handle: None,
             assistant: None,
+            overrides: Default::default(),
             asked: None,
         }
     }
@@ -8051,6 +8263,8 @@ mod tests {
             ),
             task: task.to_string(),
             working_dir: None,
+            model: None,
+            thinking: None,
         }
     }
 
@@ -8061,6 +8275,8 @@ mod tests {
             ),
             task: task.to_string(),
             working_dir: Some(working_dir.to_string()),
+            model: None,
+            thinking: None,
         }
     }
 
@@ -9389,6 +9605,8 @@ mod tests {
                     ),
                     task: "do x".into(),
                     working_dir: None,
+                    model: None,
+                    thinking: None,
                 }),
             )
             .await;
@@ -11562,6 +11780,8 @@ mod tests {
             ),
             task: "do x".into(),
             working_dir: None,
+            model: None,
+            thinking: None,
         };
         // The lifecycle registered the keyed tool_call for this delegation.
         broker
@@ -12679,6 +12899,7 @@ mod tests {
             parent_conversation_id: parent,
             parent_tool_use_id: format!("pt-{call}"),
             delegation_call_id: call.to_string(),
+            overrides: Default::default(),
             assistant,
             agent_instance: None,
         };
@@ -13354,6 +13575,20 @@ mod tests {
         }
     }
 
+    fn request_selecting(
+        agent_type: AgentType,
+        model: Option<&str>,
+        thinking: Option<&str>,
+    ) -> DelegationRequest {
+        let mut req = request(1, "pt-1");
+        req.agent_type = agent_type;
+        req.overrides = DelegationOverrides {
+            model: model.map(str::to_string),
+            thinking: thinking.map(str::to_string),
+        };
+        req
+    }
+
     /// Broker wired with a MockSpawner, delegation on, and (optionally) the
     /// per-agent defaults a delegation would otherwise inherit.
     async fn selection_harness(
@@ -13376,6 +13611,235 @@ mod tests {
             .await;
         (mock, broker)
     }
+
+    #[tokio::test]
+    async fn an_explicit_selection_reaches_the_child_and_is_confirmed_before_the_task() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Applied)).await;
+        mock.queue_send(Ok(77)).await;
+
+        let ack = broker
+            .start_delegation(request_selecting(
+                AgentType::Pi,
+                Some("b/two"),
+                Some("high"),
+            ))
+            .await;
+        assert_eq!(ack.status, TaskStatus::Running);
+
+        // Pi's option ids are known without a probe: no agent was started to
+        // find out what `model` / `thinking` mean.
+        assert!(mock.describe_args.lock().await.is_empty());
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.preferred_config_values["model"], "b/two");
+        assert_eq!(spawn.preferred_config_values["thought_level"], "high");
+        // Confirmed on the CHILD, before its first prompt.
+        let confirm = mock.confirm_args.lock().await[0].clone();
+        assert_eq!(confirm.conn_id, "child-1");
+        assert_eq!(
+            confirm.expected,
+            BTreeMap::from([
+                ("model".to_string(), "b/two".to_string()),
+                ("thought_level".to_string(), "high".to_string()),
+            ])
+        );
+        assert_eq!(mock.send_args.lock().await.len(), 1);
+        // …and persisted with the child row, so a resume replays it.
+        assert_eq!(
+            mock.send_args.lock().await[0].link.overrides,
+            DelegationOverrides {
+                model: Some("b/two".into()),
+                thinking: Some("high".into()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_selection_wins_over_the_delegation_defaults() {
+        let defaults = BTreeMap::from([(
+            AgentType::Pi,
+            AgentDelegationDefaults {
+                mode_id: Some("low".into()),
+                config_values: BTreeMap::from([
+                    ("model".to_string(), "a/one".to_string()),
+                    ("thought_level".to_string(), "low".to_string()),
+                ]),
+            },
+        )]);
+        let (mock, broker) = selection_harness(defaults).await;
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Applied)).await;
+        mock.queue_send(Ok(77)).await;
+
+        broker
+            .start_delegation(request_selecting(AgentType::Pi, Some("b/two"), None))
+            .await;
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.preferred_config_values["model"], "b/two");
+        // What the call did not select keeps the inherited default.
+        assert_eq!(spawn.preferred_config_values["thought_level"], "low");
+        assert_eq!(spawn.preferred_mode_id.as_deref(), Some("low"));
+        // Only the explicitly selected value is confirmed.
+        assert_eq!(
+            mock.confirm_args.lock().await[0].expected,
+            BTreeMap::from([("model".to_string(), "b/two".to_string())])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_selection_the_child_does_not_hold_fails_the_task_before_it_starts() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Mismatched(vec![
+            options::ConfigMismatch {
+                config_id: "model".into(),
+                requested: "b/two".into(),
+                actual: Some("a/one".into()),
+                available: vec!["a/one".into(), "b/two".into()],
+            },
+        ])))
+        .await;
+
+        let report = broker
+            .start_delegation(request_selecting(AgentType::Pi, Some("b/two"), None))
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.error_code.as_deref(), Some("invalid_model"));
+        let error = report.error.expect("structured refusal");
+        assert_eq!(error.requested.as_deref(), Some("b/two"));
+        assert_eq!(error.available, vec!["a/one", "b/two"]);
+        // The agent was never handed the task, and the child it started is gone.
+        assert!(mock.send_args.lock().await.is_empty());
+        assert_eq!(mock.disconnects.lock().await.as_slice(), &["child-1"]);
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_selection_is_not_a_pass() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_confirm(Err(SpawnerError::ConfirmTimedOut)).await;
+
+        let report = broker
+            .start_delegation(request_selecting(AgentType::Pi, None, Some("high")))
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(
+            report.error_code.as_deref(),
+            Some("config_confirmation_timeout")
+        );
+        assert!(mock.send_args.lock().await.is_empty());
+        assert_eq!(mock.disconnects.lock().await.as_slice(), &["child-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_selection_the_target_cannot_express_is_refused_before_anything_is_spawned() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        // An agent whose option ids are not known is probed once…
+        mock.queue_describe(Ok((
+            crate::acp::types::AgentOptionsSnapshot {
+                config_options: vec![select_option("effort", Some("reasoning"), "x", &["x"])],
+                ..Default::default()
+            },
+            false,
+        )))
+        .await;
+
+        let report = broker
+            .start_delegation(request_selecting(AgentType::Codex, Some("b/two"), None))
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.error_code.as_deref(), Some("model_not_supported"));
+        // …and nothing was started for a request that could only fail.
+        assert!(mock.spawn_args.lock().await.is_empty());
+        assert!(mock.send_args.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_agents_option_ids_are_probed_and_mapped() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_describe(Ok((pi_snapshot("a/one", "low", &[]), false)))
+            .await;
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Applied)).await;
+        mock.queue_send(Ok(77)).await;
+
+        let ack = broker
+            .start_delegation(request_selecting(AgentType::Codex, None, Some("high")))
+            .await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let describe = mock.describe_args.lock().await[0].clone();
+        assert_eq!(describe.agent_type, AgentType::Codex);
+        assert!(!describe.refresh);
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        // Mapped onto the id the agent advertises, not onto pi's spelling.
+        assert_eq!(spawn.preferred_config_values["thought_level"], "high");
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_fails_refuses_the_delegation() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_describe(Err(SpawnerError::ProbeTimedOut)).await;
+        let report = broker
+            .start_delegation(request_selecting(AgentType::Codex, Some("b/two"), None))
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.error_code.as_deref(), Some("agent_probe_timeout"));
+        assert!(mock.spawn_args.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_call_that_selects_nothing_is_never_probed_or_confirmed() {
+        let (mock, broker) = selection_harness(BTreeMap::new()).await;
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_send(Ok(77)).await;
+        let ack = broker.start_delegation(request(1, "pt-1")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        assert!(mock.describe_args.lock().await.is_empty());
+        assert!(mock.confirm_args.lock().await.is_empty());
+        assert!(mock.send_args.lock().await[0].link.overrides.is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_calls_differing_only_in_the_model_do_not_share_a_card() {
+        let broker = DelegationBroker::new(
+            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
+            shallow_lookup(),
+        );
+        let key_with = |model: &str| {
+            DelegationMatchKey::of(
+                crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Pi),
+                "review this PR".to_string(),
+                None,
+                &DelegationOverrides {
+                    model: Some(model.to_string()),
+                    thinking: None,
+                },
+            )
+        };
+        broker
+            .register_pending_tool_call_with_key("p1", "tc-cheap".into(), Some(key_with("a/one")))
+            .await;
+        broker
+            .register_pending_tool_call_with_key("p1", "tc-strong".into(), Some(key_with("b/two")))
+            .await;
+        assert_eq!(
+            broker
+                .take_matching_tool_call("p1", &key_with("b/two"))
+                .await
+                .as_deref(),
+            Some("tc-strong")
+        );
+        assert_eq!(
+            broker
+                .take_matching_tool_call("p1", &key_with("a/one"))
+                .await
+                .as_deref(),
+            Some("tc-cheap")
+        );
+    }
+
+    // -- get_agent_options -----------------------------------------------------
 
     #[tokio::test]
     async fn describing_a_target_reports_its_models_levels_and_defaults() {

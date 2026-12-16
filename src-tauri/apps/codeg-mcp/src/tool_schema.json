@@ -1,7 +1,7 @@
 [
   {
     "name": "delegate_to_agent",
-    "description": "Assign a self-contained task to a local agent in its own session. It cannot see this chat. @AgentName or [@AgentName](codeg://agent/<agent_type>) requests delegation once per named agent. Independent tasks can run in parallel. Returns task_id immediately. Children keep running after your turn ends or is interrupted. Check existing IDs with get_delegation_status. Resume interrupted tasks with resume_delegation instead of delegating again. Stop with cancel_delegation. When available, steer_delegation corrects running tasks without cancellation.",
+    "description": "Assign a self-contained task to a local agent in its own session. It cannot see this chat. @AgentName or [@AgentName](codeg://agent/<agent_type>) requests delegation once per named agent. Independent tasks can run in parallel. Returns task_id immediately. Children keep running after your turn ends or is interrupted. Check existing IDs with get_delegation_status. Resume interrupted tasks with resume_delegation instead of delegating again. Stop with cancel_delegation. When available, steer_delegation corrects running tasks without cancellation. Optionally set `model` / `thinking` for this task only (get_agent_options lists valid IDs); unsupported values fail the task.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -34,11 +34,17 @@
             "minimax_code",
             "copilot"
           ],
-          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
+          "description": "Agent to run it."
         },
         "task": {
           "type": "string",
           "description": "Complete prompt: goal, background, absolute paths, constraints, and what to return."
+        },
+        "model": {
+          "type": "string"
+        },
+        "thinking": {
+          "type": "string"
         },
         "working_dir": {
           "type": "string",
