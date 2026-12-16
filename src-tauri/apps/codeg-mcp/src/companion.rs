@@ -51,30 +51,31 @@ use codeg_protocol::acp::chat_authoring::{
 };
 use codeg_protocol::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
 use codeg_protocol::acp::delegation::transport::{
-    client_ask_round_trip, client_browser_act_round_trip, client_browser_capture_round_trip,
-    client_browser_console_round_trip, client_browser_eval_round_trip,
-    client_browser_snapshot_round_trip, client_browser_tab_op_round_trip,
-    client_browser_tabs_round_trip, client_cancel, client_cancel_task_round_trip,
-    client_commit_feedback, client_computer_act_round_trip, client_computer_apps_round_trip,
-    client_computer_capture_round_trip, client_computer_clipboard_round_trip,
-    client_computer_launch_round_trip, client_computer_snapshot_round_trip,
-    client_computer_verify_round_trip, client_computer_windows_round_trip,
-    client_create_automation_round_trip, client_create_work_task_round_trip,
-    client_feedback_round_trip, client_list_assistants_round_trip, client_ping,
-    client_result_schema_round_trip, client_resume_task_round_trip, client_round_trip,
-    client_session_round_trip, client_status_round_trip, client_steer_task_round_trip,
-    client_submit_result_round_trip,
-    client_task_complete_round_trip, client_task_progress_round_trip, BrokerAskRequest,
-    BrokerBrowserActRequest, BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest,
-    BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest,
-    BrokerBrowserTabsRequest, BrokerCancelRequest, BrokerCancelTaskRequest,
-    BrokerCommitFeedbackRequest, BrokerComputerActRequest, BrokerComputerAppsRequest,
-    BrokerComputerCaptureRequest, BrokerComputerClipboardRequest, BrokerComputerLaunchRequest,
-    BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
-    BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerFeedbackRequest,
-    BrokerListAssistantsRequest, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
-    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSteerTaskRequest,
-    BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
+    client_agent_options_round_trip, client_ask_round_trip, client_browser_act_round_trip,
+    client_browser_capture_round_trip, client_browser_console_round_trip,
+    client_browser_eval_round_trip, client_browser_snapshot_round_trip,
+    client_browser_tab_op_round_trip, client_browser_tabs_round_trip, client_cancel,
+    client_cancel_task_round_trip, client_commit_feedback, client_computer_act_round_trip,
+    client_computer_apps_round_trip, client_computer_capture_round_trip,
+    client_computer_clipboard_round_trip, client_computer_launch_round_trip,
+    client_computer_snapshot_round_trip, client_computer_verify_round_trip,
+    client_computer_windows_round_trip, client_create_automation_round_trip,
+    client_create_work_task_round_trip, client_feedback_round_trip,
+    client_list_assistants_round_trip, client_ping, client_result_schema_round_trip,
+    client_resume_task_round_trip, client_round_trip, client_session_round_trip,
+    client_status_round_trip, client_steer_task_round_trip, client_submit_result_round_trip,
+    client_task_complete_round_trip, client_task_progress_round_trip, BrokerAgentOptionsRequest,
+    BrokerAskRequest, BrokerBrowserActRequest, BrokerBrowserCaptureRequest,
+    BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest,
+    BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest, BrokerCancelRequest,
+    BrokerCancelTaskRequest, BrokerCommitFeedbackRequest, BrokerComputerActRequest,
+    BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerClipboardRequest,
+    BrokerComputerLaunchRequest, BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest,
+    BrokerComputerWindowsRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
+    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerRequest, BrokerResponse,
+    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest,
+    BrokerSteerTaskRequest, BrokerSubmitResultRequest, BrokerTaskCompleteRequest,
+    BrokerTaskProgressRequest, ThreadReply,
 };
 use codeg_protocol::acp::question::parse_questions;
 use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
@@ -378,6 +379,7 @@ impl CompanionFeatures {
                 self.computer && self.computer_clipboard
             }
             "delegate_to_agent"
+            | "get_agent_options"
             | "get_delegation_status"
             | "cancel_delegation"
             | "resume_delegation" => self.delegation,
@@ -788,8 +790,33 @@ pub async fn dispatch_line(
     }
 }
 
-/// Remove the parent-declared disabled agents from `delegate_to_agent`'s
-/// `agent_type` enum, so only targets the user can actually launch are
+/// The tools whose arguments name a delegation target: the one that starts a
+/// child, and the one that inspects a target's options. The `bot` /
+/// `assistant_id` pair is added to BOTH, so an assistant can be inspected
+/// exactly as it can be delegated to; the `agent_type` enum edits apply to
+/// whichever of them carries one (the query tool leaves the enum to
+/// `delegate_to_agent`, which the delegating agent reads anyway, and to the
+/// listener, which validates it).
+const TARGET_NAMING_TOOLS: [&str; 2] = ["delegate_to_agent", "get_agent_options"];
+
+/// The `agent_type` enum of every tool in [`TARGET_NAMING_TOOLS`], in place.
+fn target_agent_enums(tools: &mut Value) -> Vec<&mut Vec<Value>> {
+    let Some(arr) = tools.as_array_mut() else {
+        return Vec::new();
+    };
+    arr.iter_mut()
+        .filter(|t| {
+            t.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| TARGET_NAMING_TOOLS.contains(&n))
+        })
+        .filter_map(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
+        .filter_map(|e| e.as_array_mut())
+        .collect()
+}
+
+/// Remove the parent-declared disabled agents from the `agent_type` enum of
+/// the target-naming tools, so only targets the user can actually launch are
 /// advertised. Same defensive posture as the append below: a missing tool /
 /// property / enum array leaves the tools untouched, and a slug the embedded
 /// list doesn't contain is a no-op — a parent/companion version skew can
@@ -798,28 +825,19 @@ fn remove_disabled_agents_from_delegate_enum(tools: &mut Value, disabled_agents:
     if disabled_agents.is_empty() {
         return;
     }
-    let Some(arr) = tools.as_array_mut() else {
-        return;
-    };
-    let Some(variants) = arr
-        .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
-        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
-        .and_then(|e| e.as_array_mut())
-    else {
-        return;
-    };
-    variants.retain(|variant| {
-        variant
-            .as_str()
-            .map(|slug| !disabled_agents.iter().any(|d| d == slug))
-            .unwrap_or(true)
-    });
+    for variants in target_agent_enums(tools) {
+        variants.retain(|variant| {
+            variant
+                .as_str()
+                .map(|slug| !disabled_agents.iter().any(|d| d == slug))
+                .unwrap_or(true)
+        });
+    }
 }
 
-/// Append the parent-provided custom-agent slugs to `delegate_to_agent`'s
-/// `agent_type` enum. The embedded schema stays the single source of truth
-/// for the built-in list (and its order); customs are appended after it,
+/// Append the parent-provided custom-agent slugs to the `agent_type` enum of
+/// the target-naming tools. The embedded schema stays the single source of
+/// truth for the built-in list (and its order); customs are appended after it,
 /// de-duplicated, so a stale double-send can never corrupt the schema. A
 /// missing tool / property / enum array (feature-filtered list, or a future
 /// schema shape change) leaves the tools untouched rather than erroring —
@@ -829,20 +847,11 @@ fn append_custom_agents_to_delegate_enum(tools: &mut Value, custom_agents: &[Str
     if custom_agents.is_empty() {
         return;
     }
-    let Some(arr) = tools.as_array_mut() else {
-        return;
-    };
-    let Some(variants) = arr
-        .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
-        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
-        .and_then(|e| e.as_array_mut())
-    else {
-        return;
-    };
-    for slug in custom_agents {
-        if !variants.iter().any(|v| v.as_str() == Some(slug)) {
-            variants.push(Value::String(slug.clone()));
+    for variants in target_agent_enums(tools) {
+        for slug in custom_agents {
+            if !variants.iter().any(|v| v.as_str() == Some(slug)) {
+                variants.push(Value::String(slug.clone()));
+            }
         }
     }
 }
@@ -939,73 +948,85 @@ fn describe_assistants_in_delegate_schema(
     roster: Option<&[AssistantRosterEntry]>,
     bots: bool,
 ) {
-    let Some(tool) = tools.as_array_mut().and_then(|arr| {
-        arr.iter_mut()
-            .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
-    }) else {
+    let Some(arr) = tools.as_array_mut() else {
         return;
     };
-    let Some(schema) = tool.get_mut("inputSchema").and_then(Value::as_object_mut) else {
-        return;
-    };
-    let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
-        return;
-    };
-    let prefix = if bots {
-        AGENT_TYPE_UNLESS_BOT
-    } else {
-        AGENT_TYPE_UNLESS_ASSISTANT
-    };
-    if let Some(Value::String(description)) = properties
-        .get_mut("agent_type")
-        .and_then(|p| p.get_mut("description"))
-    {
-        if !description.starts_with(prefix) {
-            description.insert_str(0, prefix);
+    // Both target-naming tools take the same `bot` / `assistant_id` pair, so
+    // an assistant can be inspected exactly as it can be delegated to.
+    for tool in arr.iter_mut().filter(|t| {
+        t.get("name")
+            .and_then(|v| v.as_str())
+            .is_some_and(|n| TARGET_NAMING_TOOLS.contains(&n))
+    }) {
+        let is_delegate = tool.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent");
+        let Some(schema) = tool.get_mut("inputSchema").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let prefix = if bots {
+            AGENT_TYPE_UNLESS_BOT
+        } else {
+            AGENT_TYPE_UNLESS_ASSISTANT
+        };
+        if let Some(Value::String(description)) = properties
+            .get_mut("agent_type")
+            .and_then(|p| p.get_mut("description"))
+        {
+            if !description.starts_with(prefix) {
+                description.insert_str(0, prefix);
+            }
         }
-    }
-    if bots {
-        let mut bot_description = BOT_DESCRIPTION.to_string();
-        if let Some(roster) = roster {
-            bot_description.push_str(&roster_for_schema(roster));
+        if bots {
+            let mut bot_description = BOT_DESCRIPTION.to_string();
+            if let Some(roster) = roster {
+                bot_description.push_str(&roster_for_schema(roster));
+            }
+            properties.insert(
+                "bot".to_string(),
+                json!({ "type": "string", "description": bot_description }),
+            );
+            properties.insert(
+                "assistant_id".to_string(),
+                json!({
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": LEGACY_ASSISTANT_ID_DESCRIPTION,
+                }),
+            );
+        } else {
+            // A listener from before the owner's assistants: its roster is of
+            // its own assistants, by id.
+            let mut id_description = ASSISTANT_ID_DESCRIPTION.to_string();
+            if let Some(roster) = roster {
+                id_description.push_str(&roster_for_schema(roster));
+            }
+            properties.insert(
+                "assistant_id".to_string(),
+                json!({
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": id_description,
+                }),
+            );
         }
-        properties.insert(
-            "bot".to_string(),
-            json!({ "type": "string", "description": bot_description }),
-        );
-        properties.insert(
-            "assistant_id".to_string(),
-            json!({
-                "type": "integer",
-                "minimum": 1,
-                "description": LEGACY_ASSISTANT_ID_DESCRIPTION,
-            }),
-        );
-    } else {
-        // A listener from before the owner's assistants: its roster is of
-        // its own assistants, by id.
-        let mut id_description = ASSISTANT_ID_DESCRIPTION.to_string();
-        if let Some(roster) = roster {
-            id_description.push_str(&roster_for_schema(roster));
+        if is_delegate {
+            schema.insert("required".to_string(), json!(["task"]));
         }
-        properties.insert(
-            "assistant_id".to_string(),
-            json!({
-                "type": "integer",
-                "minimum": 1,
-                "description": id_description,
-            }),
-        );
-    }
-    schema.insert("required".to_string(), json!(["task"]));
-    let sentence = if bots {
-        BOT_MENTION_SENTENCE
-    } else {
-        ASSISTANT_MENTION_SENTENCE
-    };
-    if let Some(Value::String(description)) = tool.get_mut("description") {
-        if !description.ends_with(sentence) {
-            description.push_str(sentence);
+        // The mention sentence explains what to DO with an assistant; it
+        // belongs on the tool that delegates, not on the one that inspects.
+        if is_delegate {
+            let sentence = if bots {
+                BOT_MENTION_SENTENCE
+            } else {
+                ASSISTANT_MENTION_SENTENCE
+            };
+            if let Some(Value::String(description)) = tool.get_mut("description") {
+                if !description.ends_with(sentence) {
+                    description.push_str(sentence);
+                }
+            }
         }
     }
 }
@@ -1020,6 +1041,25 @@ fn local_delegation_refusal(error_code: &str, message: &str) -> BrokerResponse {
             "error_code": error_code,
             "message": message,
         }),
+    }
+}
+
+/// Which assistant support a call's arguments must be probed for before it is
+/// forwarded: `Some(true)` for a `bot` (one of the owner's assistants, by
+/// uid), `Some(false)` for an old link's `assistant_id`, `None` for a plain
+/// agent call — which is never held up by the probe. A present-but-invalid
+/// `bot` / `assistant_id` counts as naming one: falling through would quietly
+/// run (or inspect) something else.
+fn assistant_support_needed(arguments: &Value) -> Option<bool> {
+    use codeg_protocol::acp::delegation::types::{
+        delegation_target_from_args, DelegationTarget, DelegationTargetError,
+    };
+    match delegation_target_from_args(arguments) {
+        Ok(DelegationTarget::Bot(_)) | Err(DelegationTargetError::InvalidBot(_)) => Some(true),
+        Ok(DelegationTarget::Assistant(_)) | Err(DelegationTargetError::InvalidAssistantId(_)) => {
+            Some(false)
+        }
+        _ => None,
     }
 }
 
@@ -1070,17 +1110,7 @@ async fn build_tools_call_spawn(
             // to take that (see `AssistantSupport`) — never to one that would
             // drop it and run the bare agent. Agent calls are never held up
             // by the probe.
-            use codeg_protocol::acp::delegation::types::{
-                delegation_target_from_args, DelegationTarget, DelegationTargetError,
-            };
-            let needs = match delegation_target_from_args(&arguments) {
-                Ok(DelegationTarget::Bot(_)) | Err(DelegationTargetError::InvalidBot(_)) => {
-                    Some(true)
-                }
-                Ok(DelegationTarget::Assistant(_))
-                | Err(DelegationTargetError::InvalidAssistantId(_)) => Some(false),
-                _ => None,
-            };
+            let needs = assistant_support_needed(&arguments);
             let support = ctx.assistant_support.clone();
             let req = BrokerRequest {
                 token: ctx.token.clone(),
@@ -1126,6 +1156,50 @@ async fn build_tools_call_spawn(
                 render_task_report,
             )
             .await
+        }
+        "get_agent_options" => {
+            // Same assistant gate as `delegate_to_agent`: a `bot` (or one the
+            // listener would refuse as invalid) is forwarded only to a parent
+            // known to take `bot`, an `assistant_id` only to one known to take
+            // that. An agent call is never held up by the probe.
+            let needs = assistant_support_needed(&arguments);
+            let support = ctx.assistant_support.clone();
+            let req = BrokerAgentOptionsRequest {
+                token: ctx.token.clone(),
+                input: arguments,
+            };
+            // No external_handle: a probe is a read. Canceling the call only
+            // suppresses the answer; the throwaway session the parent started
+            // is torn down by the parent itself.
+            let round_trip = Box::pin(async move {
+                if let Some(bot) = needs {
+                    let answer = if bot {
+                        support.resolve_bots(&socket).await
+                    } else {
+                        support.resolve(&socket).await
+                    };
+                    match answer {
+                        AssistantSupport::Supported => {}
+                        AssistantSupport::Unsupported => {
+                            return Ok(local_delegation_refusal(
+                                "assistants_unsupported",
+                                "This Codeg has not finished upgrading, so it cannot \
+                                 inspect an assistant yet. Ask the user to restart \
+                                 Codeg, then try again.",
+                            ));
+                        }
+                        AssistantSupport::Unknown => {
+                            return Ok(local_delegation_refusal(
+                                "assistant_support_unknown",
+                                "Codeg did not answer in time, so the assistant was not \
+                                 inspected. Try the same call again shortly.",
+                            ));
+                        }
+                    }
+                }
+                client_agent_options_round_trip(&socket, &req).await
+            });
+            register_and_spawn(inflight, id, None, round_trip, render_agent_options_result).await
         }
         "get_delegation_status" => {
             // Normalize the `task_ids` array: trim, drop empty/whitespace
@@ -4827,6 +4901,30 @@ pub fn render_task_report(report: &Value) -> Value {
     })
 }
 
+/// `get_agent_options`'s result. The answer is the report itself as readable
+/// JSON (the delegating agent reads the ids out of it), and a refusal is an
+/// error result carrying the reason — an agent told "no such model" needs the
+/// code and the available values, not a silent empty list.
+pub fn render_agent_options_result(outcome: &Value) -> Value {
+    let failed = outcome.get("status").and_then(|v| v.as_str()) == Some("failed");
+    let text = if failed {
+        outcome
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .or_else(|| outcome.get("message").and_then(|m| m.as_str()))
+            .unwrap_or("get_agent_options failed")
+            .to_string()
+    } else {
+        serde_json::to_string_pretty(outcome).unwrap_or_else(|_| outcome.to_string())
+    };
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": failed,
+        "structuredContent": outcome.clone(),
+    })
+}
+
 /// `steer_delegation`'s result: the report's `message` — how far the message
 /// got, or why it did not — never a finished task's result text, which a
 /// refusal's report may still name. A message that did not reach the child
@@ -4936,17 +5034,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_returns_four_delegation_tools() {
+    async fn tools_list_returns_the_five_delegation_tools() {
         let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let resp = unwrap_respond(dispatch_for_test(line).await);
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"delegate_to_agent"));
+        assert!(names.contains(&"get_agent_options"));
         assert!(names.contains(&"get_delegation_status"));
         assert!(names.contains(&"cancel_delegation"));
         assert!(names.contains(&"resume_delegation"));
+        // `get_agent_options` takes no required field: the target is
+        // `agent_type` OR `bot`, which the listener enforces (a `oneOf` at the
+        // schema root is refused by some hosts).
+        let options = tools
+            .iter()
+            .find(|t| t["name"] == "get_agent_options")
+            .unwrap();
+        assert!(options["inputSchema"].get("required").is_none());
+        assert_eq!(
+            options["inputSchema"]["properties"]["refresh"]["type"],
+            "boolean"
+        );
         // resume_delegation requires only task_id; reason is optional and
         // there is deliberately NO task-text parameter (no new iterations).
         let resume = tools
@@ -5618,7 +5729,7 @@ mod tests {
             dispatch_for_test(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(!names.contains(&"check_user_feedback".to_string()));
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 5);
     }
 
     #[tokio::test]
@@ -5629,7 +5740,7 @@ mod tests {
         assert!(names.contains(&"check_user_feedback".to_string()));
         // Delegation and feedback together add `steer_delegation`.
         assert!(names.contains(&"steer_delegation".to_string()));
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
     }
 
     #[tokio::test]
@@ -9084,6 +9195,202 @@ mod tests {
         assert_eq!(
             result["structuredContent"]["error_code"],
             "assistant_support_unknown"
+        );
+    }
+
+    // ── get_agent_options ───────────────────────────────────────────────────
+
+    fn options_call(args: Value) -> String {
+        json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "get_agent_options", "arguments": args }
+        })
+        .to_string()
+    }
+
+    /// An agent call goes straight to the parent, its arguments untouched, and
+    /// the answer reaches the agent twice over: as readable JSON (the ids it
+    /// has to copy) and as `structuredContent` (the same object).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_options_call_is_forwarded_and_rendered() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let report = json!({
+            "status": "ok",
+            "agent_type": "pi",
+            "models": [{ "id": "a/one", "name": "One" }],
+            "defaults": { "model": "a/one", "thinking": "low" },
+            "thinking": { "model": "a/one", "levels": ["low", "high"] },
+            "capabilities": { "model": true, "thinking": true },
+            "cached": false,
+        });
+        let answer = report.clone();
+        let (sock, seen) = fake_listener(&dir, move |msg| match msg {
+            BrokerMessage::AgentOptions(req) => {
+                assert_eq!(req.token, "tok");
+                assert_eq!(req.input["agent_type"], "pi");
+                assert_eq!(req.input["model"], "a/one");
+                assert_eq!(req.input["refresh"], true);
+                Some(answer.clone())
+            }
+            _ => None,
+        });
+        let result = drive_call(
+            &ctx_on(&sock),
+            &options_call(json!({"agent_type": "pi", "model": "a/one", "refresh": true})),
+        )
+        .await;
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"], report);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\"id\": \"a/one\""), "{text}");
+        assert_eq!(
+            *seen.lock().await,
+            vec!["agent_options"],
+            "no probe for an agent call"
+        );
+    }
+
+    /// A refusal is an error result carrying the reason — never an empty list
+    /// the agent would read as "this target has no models".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_agent_options_call_says_why() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (sock, _seen) = fake_listener(&dir, move |msg| match msg {
+            BrokerMessage::AgentOptions(_) => Some(json!({
+                "status": "failed",
+                "error": {
+                    "code": "invalid_model",
+                    "message": "pi does not offer model 'nope'.",
+                    "requested": "nope",
+                    "available": ["a/one"],
+                },
+            })),
+            _ => None,
+        });
+        let result = drive_call(
+            &ctx_on(&sock),
+            &options_call(json!({"agent_type": "pi", "model": "nope"})),
+        )
+        .await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "pi does not offer model 'nope'."
+        );
+        assert_eq!(
+            result["structuredContent"]["error"]["available"],
+            json!(["a/one"])
+        );
+    }
+
+    /// An assistant is inspected only through a parent known to take `bot` —
+    /// one from before would read the call as a bare agent and answer about
+    /// the wrong target's configuration.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_assistant_options_call_is_refused_locally_by_a_parent_that_predates_assistants() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (sock, seen) = fake_listener(&dir, |msg| match msg {
+            BrokerMessage::Ping => Some(json!({"ok": true})),
+            BrokerMessage::AgentOptions(_) => Some(json!({"status": "ok", "agent_type": "codex"})),
+            _ => None,
+        });
+        let result = drive_call(&ctx_on(&sock), &options_call(json!({"bot": "uid-1"}))).await;
+        assert_eq!(result["isError"], true);
+        assert!(result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not finished upgrading"));
+        assert_eq!(*seen.lock().await, vec!["ping"], "never forwarded");
+    }
+
+    /// Both target-naming tools take the assistant pair, so an assistant can
+    /// be inspected exactly as it can be delegated to; only the delegating
+    /// tool requires `task` and carries the mention sentence.
+    #[test]
+    fn both_target_tools_take_the_assistant_pair() {
+        let mut tools: Value = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        describe_assistants_in_delegate_schema(&mut tools, None, true);
+        let tools = tools.as_array().unwrap();
+        let delegate = tools
+            .iter()
+            .find(|t| t["name"] == "delegate_to_agent")
+            .unwrap();
+        let options = tools
+            .iter()
+            .find(|t| t["name"] == "get_agent_options")
+            .unwrap();
+        for tool in [delegate, options] {
+            let props = &tool["inputSchema"]["properties"];
+            assert!(props["bot"].is_object(), "{}", tool["name"]);
+            assert!(props["assistant_id"].is_object(), "{}", tool["name"]);
+        }
+        // The delegating tool's `agent_type` description learns that `bot`
+        // replaces it; the query tool's is bare (its description says so) and
+        // is left as it is.
+        assert!(
+            delegate["inputSchema"]["properties"]["agent_type"]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with(AGENT_TYPE_UNLESS_BOT)
+        );
+        assert_eq!(delegate["inputSchema"]["required"], json!(["task"]));
+        assert!(options["inputSchema"].get("required").is_none());
+        assert!(delegate["description"]
+            .as_str()
+            .unwrap()
+            .ends_with(BOT_MENTION_SENTENCE));
+        assert!(!options["description"]
+            .as_str()
+            .unwrap()
+            .ends_with(BOT_MENTION_SENTENCE));
+    }
+
+    #[test]
+    fn only_assistant_calls_wait_for_the_assistant_probe() {
+        assert_eq!(assistant_support_needed(&json!({"agent_type": "pi"})), None);
+        assert_eq!(
+            assistant_support_needed(&json!({"agent_type": "pi", "bot": null})),
+            None
+        );
+        assert_eq!(
+            assistant_support_needed(&json!({"bot": "uid-1"})),
+            Some(true)
+        );
+        assert_eq!(
+            assistant_support_needed(&json!({"assistant_id": 3})),
+            Some(false)
+        );
+        // A present-but-invalid value still names an assistant: falling
+        // through would inspect a bare agent instead.
+        assert_eq!(
+            assistant_support_needed(&json!({"bot": "not a uid"})),
+            Some(true)
+        );
+        assert_eq!(
+            assistant_support_needed(&json!({"assistant_id": 0})),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn render_agent_options_result_falls_back_to_a_flat_refusal_message() {
+        // The companion's own refusals (assistant support) are flat reports,
+        // not the listener's `{error: {...}}` shape.
+        let rendered = render_agent_options_result(&json!({
+            "status": "failed",
+            "error_code": "assistant_support_unknown",
+            "message": "Codeg did not answer in time.",
+        }));
+        assert_eq!(rendered["isError"], true);
+        assert_eq!(
+            rendered["content"][0]["text"],
+            "Codeg did not answer in time."
         );
     }
 

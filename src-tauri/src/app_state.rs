@@ -198,6 +198,7 @@ pub fn build_delegation_stack(
         manager: cm_arc.clone(),
         db: db_arc.clone(),
         data_dir: Arc::new(data_dir),
+        options_cache: Default::default(),
     }) as Arc<dyn ConnectionSpawner>;
     let depth_lookup =
         Arc::new(DbDepthLookup { db: db_arc.clone() }) as Arc<dyn ConversationDepthLookup>;
