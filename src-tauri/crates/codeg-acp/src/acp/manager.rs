@@ -5545,6 +5545,7 @@ impl ConnectionManager {
                         cut_off_at: Set(cut_off_at),
                         background_work: Set(background_work),
                         turn_failed: Set(turn_failed),
+                        delegation_overrides: Set(None),
                     };
                     let inserted = sibling.insert(txn).await?;
                     copy_moves_for_fork(txn, conversation_id, inserted.id, &forked)

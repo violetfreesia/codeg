@@ -385,16 +385,24 @@ async fn create_inner(
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_default();
     let now = Utc::now();
-    let (parent_id, parent_tool_use_id, delegation_call_id, assistant, link_instance) =
+    let (parent_id, parent_tool_use_id, delegation_call_id, overrides, assistant, link_instance) =
         match delegation {
             Some(link) => (
                 Some(link.parent_conversation_id),
                 Some(link.parent_tool_use_id),
                 Some(link.delegation_call_id),
+                link.overrides,
                 link.assistant,
                 link.agent_instance,
             ),
-            None => (ask_parent_id, None, None, None, None),
+            None => (
+                ask_parent_id,
+                None,
+                None,
+                codeg_protocol::acp::delegation::types::DelegationOverrides::default(),
+                None,
+                None,
+            ),
         };
     // The added instance of this agent the row runs on; NULL is the default
     // one.
@@ -403,6 +411,16 @@ async fn create_inner(
         .or(link_instance)
         .filter(|id| id.kind() == agent_type && !id.is_default())
         .map(|id| id.to_string());
+    // Only an explicit selection is stored: a child that named neither keeps a
+    // NULL column, which is what "resume exactly as before" reads as.
+    let delegation_overrides = if overrides.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::to_string(&overrides)
+                .map_err(|e| DbError::Migration(format!("delegation overrides: {e}")))?,
+        )
+    };
     let (assistant_id, bot_uid, assistant_snapshot) = match assistant {
         Some(a) => (
             a.id,
@@ -446,6 +464,7 @@ async fn create_inner(
         cut_off_at: Set(None),
         background_work: Set(None),
         turn_failed: Set(false),
+        delegation_overrides: Set(delegation_overrides),
     };
     Ok(model.insert(conn).await?)
 }
@@ -2043,6 +2062,11 @@ impl CarriedOverRow {
             cut_off_at: Set(self.cut_off_at),
             background_work: Set(self.background_work),
             turn_failed: Set(self.turn_failed),
+            // Deliberately NOT carried: this row is preserved history with no
+            // delegation call of its own (its `delegation_call_id` is dropped
+            // above for the same reason), so nothing would ever resume under
+            // these overrides.
+            delegation_overrides: Set(None),
         }
     }
 }
@@ -2665,6 +2689,32 @@ pub async fn set_selector_state_if_absent<C: sea_orm::ConnectionTrait>(
         .exec(conn)
         .await?;
     Ok(res.rows_affected > 0)
+}
+
+/// What a delegation child was EXPLICITLY sent with (model / thinking level),
+/// as stored on its row. Empty for a child that named neither, for a row from
+/// before the column, and for one whose column holds unparsable JSON (logged,
+/// then treated as "nothing was selected" — the resume falls back to the
+/// pre-existing behaviour rather than refusing).
+pub async fn get_delegation_overrides<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+) -> Result<codeg_protocol::acp::delegation::types::DelegationOverrides, DbError> {
+    use codeg_protocol::acp::delegation::types::DelegationOverrides;
+    let row = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .one(conn)
+        .await?;
+    let Some(raw) = row.and_then(|r| r.delegation_overrides) else {
+        return Ok(DelegationOverrides::default());
+    };
+    match serde_json::from_str::<DelegationOverrides>(&raw) {
+        Ok(overrides) => Ok(overrides),
+        Err(e) => {
+            tracing::warn!(target: "codeg_lib::db::service::conversation_service", "[conversation] unparsable delegation_overrides on {conversation_id} ignored: {e}");
+            Ok(DelegationOverrides::default())
+        }
+    }
 }
 
 #[codeg_macros::boxed_async]
@@ -3692,6 +3742,87 @@ mod tests {
         .await
         .expect("late ask");
         assert_eq!(late.parent_id, Some(first.id));
+    }
+
+    /// An explicit model / thinking selection rides the delegation link onto
+    /// the child row and reads back for a resume; a child that named neither
+    /// stores nothing at all.
+    #[tokio::test]
+    async fn an_explicit_selection_is_stored_with_the_child_and_read_back() {
+        use codeg_protocol::acp::delegation::types::DelegationOverrides;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-delegation-overrides").await;
+        let parent = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("parent");
+        let overrides = DelegationOverrides {
+            model: Some("b/two".into()),
+            thinking: Some("high".into()),
+        };
+        let selected = create_with_delegation(
+            &db.conn,
+            folder,
+            AgentType::Pi,
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-1".into(),
+                delegation_call_id: "call-selected".into(),
+                overrides: overrides.clone(),
+                assistant: None,
+            }),
+        )
+        .await
+        .expect("child");
+        assert_eq!(
+            get_delegation_overrides(&db.conn, selected.id)
+                .await
+                .expect("read"),
+            overrides
+        );
+
+        let plain = create_with_delegation(
+            &db.conn,
+            folder,
+            AgentType::Pi,
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-2".into(),
+                delegation_call_id: "call-plain".into(),
+                overrides: Default::default(),
+                assistant: None,
+            }),
+        )
+        .await
+        .expect("child");
+        assert!(get_delegation_overrides(&db.conn, plain.id)
+            .await
+            .expect("read")
+            .is_empty());
+        // A row from before the column (and an unparsable one) reads as "nothing
+        // was selected", which is how every such task resumes today.
+        let row = conversation::Entity::find_by_id(plain.id)
+            .one(&db.conn)
+            .await
+            .expect("row")
+            .expect("row exists");
+        assert_eq!(row.delegation_overrides, None);
+        use sea_orm::{ActiveModelTrait, Set};
+        let mut active: conversation::ActiveModel = row.into();
+        active.delegation_overrides = Set(Some("not json".to_string()));
+        active.update(&db.conn).await.expect("write");
+        assert!(get_delegation_overrides(&db.conn, plain.id)
+            .await
+            .expect("read")
+            .is_empty());
+        // A row that does not exist reads the same way.
+        assert!(get_delegation_overrides(&db.conn, 999_999)
+            .await
+            .expect("read")
+            .is_empty());
     }
 
     /// Build a parent + a delegation child for filter assertions.

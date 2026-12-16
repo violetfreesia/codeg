@@ -749,6 +749,7 @@ async fn import_one_with(
         cut_off_at: Set(None),
         background_work: Set(None),
         turn_failed: Set(false),
+        delegation_overrides: Set(None),
     };
     conv.insert(conn).await?;
     Ok(ImportOutcome::Imported)
@@ -1410,6 +1411,7 @@ mod tests {
             cut_off_at: Set(None),
             background_work: Set(None),
             turn_failed: Set(false),
+            delegation_overrides: Set(None),
         }
         .insert(&db.conn)
         .await
@@ -1716,6 +1718,7 @@ mod tests {
             cut_off_at: Set(None),
             background_work: Set(None),
             turn_failed: Set(false),
+            delegation_overrides: Set(None),
         }
         .insert(&db.conn)
         .await
