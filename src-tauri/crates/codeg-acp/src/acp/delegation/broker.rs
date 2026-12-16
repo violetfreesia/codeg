@@ -174,6 +174,12 @@ pub struct ChildResumeContext {
     /// The child row's title (originally seeded from the delegated task text) —
     /// bounded and reused as the resumed task's `task_preview` label.
     pub title: Option<String>,
+    /// What the ORIGINAL delegation explicitly selected (model / thinking), as
+    /// persisted on the child row. Replayed on resume so a task interrupted
+    /// mid-run comes back on the model it was sent to, not on whatever the
+    /// delegation defaults say today. Empty for every task that named neither
+    /// — those resume exactly as they did before.
+    pub overrides: DelegationOverrides,
     /// The assistant the child ran as, AS IT WAS when the delegation started
     /// (the row's `assistant_snapshot`), never the assistant's current row: it
     /// may since have moved to another agent, while the session being resumed
@@ -4963,8 +4969,43 @@ impl DelegationBroker {
         // from its row's snapshot, never from the assistant's current row nor
         // the per-agent defaults; no depth re-check — the child row already
         // exists at its chain position, resume adds no node.
-        let (preferred_mode_id, preferred_config_values) =
+        let (preferred_mode_id, mut preferred_config_values) =
             launch_preferences(assistant, cfg.agent_defaults.get(&ctx.agent_type));
+        // What the ORIGINAL delegation explicitly selected, read back off the
+        // child row: an interrupted task comes back on the model it was sent to,
+        // not on whatever the delegation defaults say today. Refused (never
+        // silently dropped) when that selection can no longer be honored.
+        let refuse_resume = |error: DelegationOptionError| {
+            let mut report = override_failure_report(
+                Some(req.task_id.clone()),
+                ctx.agent_type,
+                Some(ctx.child_conversation_id),
+                error,
+            );
+            if let Some(message) = report.message.as_mut() {
+                // Same opening as `not_resumable_report`, so a host that only
+                // surfaces the content text still reads this as a refusal.
+                *message = format!("Not resumed: {message}");
+            }
+            report
+        };
+        let explicit = if ctx.overrides.is_empty() {
+            None
+        } else {
+            match self
+                .resolve_overrides(ctx.agent_type, Some(working_dir.clone()), &ctx.overrides)
+                .await
+            {
+                Ok((mapping, resolved)) => {
+                    resolved.apply(&mut preferred_config_values);
+                    Some((mapping, resolved))
+                }
+                Err(e) => {
+                    self.drop_inflight(inflight_id).await;
+                    return refuse_resume(*e);
+                }
+            }
+        };
         // Checkpoint #1: a parent cancel during the gates — nothing spawned yet.
         if self.take_inflight_cancel(inflight_id).await {
             return report_from_outcome(
@@ -5016,6 +5057,31 @@ impl DelegationBroker {
                 &canceled_outcome(ctx.child_conversation_id, "parent canceled"),
                 None,
             );
+        }
+
+        // --- Confirm the original explicit selection is still in force --------
+        // The resumed session must hold what the task was sent with, exactly as
+        // a fresh child must. A connection THIS resume spawned is ours to tear
+        // down; a DEDUP-REUSED one belongs to whoever was already driving it
+        // (the user's open tab), so a mismatch there ends the resume and leaves
+        // that session as it was found.
+        if let Some((mapping, resolved)) = &explicit {
+            if let Err(e) = self
+                .confirm_explicit(
+                    &child_connection_id,
+                    ctx.agent_type,
+                    mapping,
+                    &ctx.overrides,
+                    resolved,
+                )
+                .await
+            {
+                if !spawned.reused {
+                    let _ = self.spawner.disconnect(&child_connection_id).await;
+                }
+                self.drop_inflight(inflight_id).await;
+                return refuse_resume(*e);
+            }
         }
 
         let call_id = req.task_id.clone();
@@ -5624,6 +5690,15 @@ impl ChildStatusLookup for DbChildStatusLookup {
                 }
             },
         };
+        // What the original call explicitly selected. A read failure here is
+        // not a reason to refuse the resume: it degrades to "nothing was
+        // selected", which is how every task from before this column resumes.
+        let overrides = crate::db::service::conversation_service::get_delegation_overrides(
+            &self.db.conn,
+            summary.id,
+        )
+        .await
+        .unwrap_or_default();
         Some(ChildResumeContext {
             child_conversation_id: summary.id,
             status: task_status_from_row(&summary.status),
@@ -5634,6 +5709,7 @@ impl ChildStatusLookup for DbChildStatusLookup {
             folder_id: summary.folder_id,
             working_dir,
             title: summary.title,
+            overrides,
             assistant,
         })
     }
@@ -10723,6 +10799,7 @@ mod tests {
             folder_id: 7,
             working_dir: Some("/work".into()),
             title: Some("do x".into()),
+            overrides: Default::default(),
             assistant: ResumeAssistant::None,
         }
     }
@@ -11422,6 +11499,7 @@ mod tests {
     async fn resuming_an_assistant_child_replays_its_snapshot() {
         let ctx = ChildResumeContext {
             agent_type: AgentType::Codex,
+            overrides: Default::default(),
             assistant: ResumeAssistant::Snapshot(reviewer()),
             ..resume_ctx(TaskStatus::Canceled)
         };
@@ -11463,6 +11541,7 @@ mod tests {
     async fn an_assistant_child_without_a_readable_snapshot_is_not_resumed() {
         let ctx = ChildResumeContext {
             agent_type: AgentType::Codex,
+            overrides: Default::default(),
             assistant: ResumeAssistant::Unrecoverable {
                 id: 3,
                 bot_uid: None,
@@ -11607,6 +11686,9 @@ mod tests {
         assert_eq!(ack.assistant_id, None);
         assert!(mock.resume_send_args.lock().await[0].brief.is_none());
     }
+
+    // -- Explicit per-task model / thinking selection --------------------------
+
     fn select_option(
         id: &str,
         category: Option<&str>,
@@ -12048,4 +12130,101 @@ mod tests {
         assert!(mock.describe_args.lock().await.is_empty());
     }
 
+    // -- Resume keeps the original selection ------------------------------------
+
+    #[tokio::test]
+    async fn a_resume_replays_the_original_selection_and_confirms_it() {
+        let mut ctx = resume_ctx(TaskStatus::Canceled);
+        ctx.agent_type = AgentType::Pi;
+        ctx.overrides = DelegationOverrides {
+            model: Some("b/two".into()),
+            thinking: Some("high".into()),
+        };
+        let (mock, _lookup, broker) = resume_harness(Some(ctx)).await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-r")))
+            .await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Applied)).await;
+        mock.queue_resume_send(Ok(())).await;
+
+        let ack = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let spawn = mock.resume_spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.preferred_config_values["model"], "b/two");
+        assert_eq!(spawn.preferred_config_values["thought_level"], "high");
+        assert_eq!(mock.confirm_args.lock().await[0].conn_id, "child-r");
+        assert_eq!(mock.resume_send_args.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_selection_no_longer_holds_is_refused() {
+        let mut ctx = resume_ctx(TaskStatus::Canceled);
+        ctx.agent_type = AgentType::Pi;
+        ctx.overrides = DelegationOverrides {
+            model: Some("b/two".into()),
+            thinking: None,
+        };
+        let (mock, _lookup, broker) = resume_harness(Some(ctx)).await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-r")))
+            .await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Mismatched(vec![
+            options::ConfigMismatch {
+                config_id: "model".into(),
+                requested: "b/two".into(),
+                actual: Some("a/one".into()),
+                available: vec!["a/one".into()],
+            },
+        ])))
+        .await;
+
+        let report = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.task_id.as_deref(), Some("task-1"));
+        assert_eq!(report.error_code.as_deref(), Some("invalid_model"));
+        assert!(report.message.unwrap().starts_with("Not resumed:"));
+        // Nothing was sent, and the connection this resume created is gone.
+        assert!(mock.resume_send_args.lock().await.is_empty());
+        assert_eq!(mock.disconnects.lock().await.as_slice(), &["child-r"]);
+    }
+
+    /// A connection the resume did NOT create (the user has the child session
+    /// open in a tab) is never torn down — not even when the selection no
+    /// longer holds on it.
+    #[tokio::test]
+    async fn a_refused_resume_leaves_a_reused_connection_alone() {
+        let mut ctx = resume_ctx(TaskStatus::Canceled);
+        ctx.agent_type = AgentType::Pi;
+        ctx.overrides = DelegationOverrides {
+            model: Some("b/two".into()),
+            thinking: None,
+        };
+        let (mock, _lookup, broker) = resume_harness(Some(ctx)).await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::reused("child-open")))
+            .await;
+        mock.queue_confirm(Ok(ConfigConfirmation::Mismatched(vec![
+            options::ConfigMismatch {
+                config_id: "model".into(),
+                requested: "b/two".into(),
+                actual: Some("a/one".into()),
+                available: vec!["a/one".into()],
+            },
+        ])))
+        .await;
+
+        let report = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert!(mock.disconnects.lock().await.is_empty());
+        assert!(mock.resume_send_args.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resume_of_a_task_that_selected_nothing_is_never_confirmed() {
+        let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-r")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+        let ack = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        assert!(mock.confirm_args.lock().await.is_empty());
+        assert!(mock.describe_args.lock().await.is_empty());
+    }
 }

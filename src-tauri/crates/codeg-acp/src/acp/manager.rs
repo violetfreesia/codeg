@@ -4370,6 +4370,7 @@ impl ConnectionManager {
                         selector_state: Set(inherited_selection.clone()),
                         turn_ended_at: Set(None),
                         read_through_at: Set(None),
+                        delegation_overrides: Set(None),
                     };
                     let inserted = sibling.insert(txn).await?;
                     // The sibling keeps the pre-fork history under the

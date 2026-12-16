@@ -3376,6 +3376,7 @@ mod tests {
                     folder_id: 7,
                     working_dir: Some("/work".into()),
                     title: Some("do x".into()),
+                    overrides: Default::default(),
                     assistant: crate::acp::delegation::broker::ResumeAssistant::None,
                 })
             }
@@ -5264,6 +5265,9 @@ mod tests {
             .iter()
             .all(|(conn, _)| conn == "parent-conn"));
     }
+
+    // -- Explicit model / thinking selection, and get_agent_options ------------
+
     async fn tokens_for_working_dir(dir: &str) -> Arc<TokenRegistry> {
         let tokens = Arc::new(TokenRegistry::default());
         tokens

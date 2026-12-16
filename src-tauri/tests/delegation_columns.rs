@@ -45,6 +45,7 @@ async fn delegation_columns_round_trip() {
         selector_state: Set(None),
         turn_ended_at: Set(None),
         read_through_at: Set(None),
+        delegation_overrides: Set(None),
     };
     let inserted = active.insert(&db.conn).await.expect("insert");
     let id = inserted.id;
@@ -77,4 +78,5 @@ async fn delegation_columns_default_to_null_on_existing_create() {
     assert_eq!(fetched.parent_id, None);
     assert_eq!(fetched.parent_tool_use_id, None);
     assert_eq!(fetched.delegation_call_id, None);
+    assert_eq!(fetched.delegation_overrides, None);
 }

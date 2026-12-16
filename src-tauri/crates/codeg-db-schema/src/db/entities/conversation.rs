@@ -136,6 +136,12 @@ pub struct Model {
     /// mark_read`). Unread ⟺ `turn_ended_at` is set and this is unset or
     /// behind it.
     pub read_through_at: Option<i64>,
+    /// JSON `DelegationOverrides`: the model / thinking level a
+    /// `delegate_to_agent` call EXPLICITLY selected for this child, written
+    /// once with the row and replayed when the task is resumed. `None` for
+    /// every row that named neither, and for every row from before the
+    /// column. See `m20261216_000001_conversation_delegation_overrides`.
+    pub delegation_overrides: Option<String>,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.
