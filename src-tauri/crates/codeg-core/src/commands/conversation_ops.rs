@@ -1741,6 +1741,7 @@ mod tests {
             parent_conversation_id: parent_id,
             parent_tool_use_id: "tu-historical".into(),
             delegation_call_id: "call-historical".into(),
+            overrides: Default::default(),
             assistant: None,
         };
         conversation_service::create_with_delegation(
@@ -2006,6 +2007,7 @@ mod tests {
                 parent_conversation_id: parent_id,
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )

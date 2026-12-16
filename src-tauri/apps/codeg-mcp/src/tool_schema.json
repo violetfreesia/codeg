@@ -1,7 +1,7 @@
 [
   {
     "name": "delegate_to_agent",
-    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Async: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out when the work splits. Children outlive your turn: poll their task_ids, and continue interrupted ones with resume_delegation rather than re-delegating. Where steer_delegation is offered, correct a running task with it instead of canceling. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` asks you to delegate to that agent — one call per agent named.",
+    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Async: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out when the work splits. Children outlive your turn: poll their task_ids, and continue interrupted ones with resume_delegation rather than re-delegating. Where steer_delegation is offered, correct a running task with it instead of canceling. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` asks you to delegate to that agent — one call per agent named. Optionally set `model` / `thinking` for this task only (get_agent_options lists valid IDs); an unsupported value fails the task.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -33,11 +33,17 @@
             "command_code",
             "minimax_code"
           ],
-          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
+          "description": "Agent to run it."
         },
         "task": {
           "type": "string",
           "description": "Complete prompt: goal, background, absolute paths, constraints, and what to return."
+        },
+        "model": {
+          "type": "string"
+        },
+        "thinking": {
+          "type": "string"
         },
         "working_dir": {
           "type": "string",

@@ -16,6 +16,11 @@ pub struct DelegationLink {
     pub parent_conversation_id: i32,
     pub parent_tool_use_id: String,
     pub delegation_call_id: String,
+    /// What the call explicitly selected for this task (model / thinking),
+    /// written onto the child row as `delegation_overrides` so a resume
+    /// replays the ORIGINAL selection instead of today's defaults. Empty for
+    /// every delegation that named neither — the row's column stays NULL.
+    pub overrides: codeg_protocol::acp::delegation::types::DelegationOverrides,
     /// Set when the delegation runs as an assistant: written onto the child row
     /// (`assistant_id` + `assistant_snapshot`) with the link itself.
     pub assistant: Option<AssistantLink>,

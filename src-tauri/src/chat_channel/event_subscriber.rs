@@ -2021,6 +2021,7 @@ mod permission_push_tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: Some(AssistantLink {
                     id: Some(3),
                     bot_uid: None,

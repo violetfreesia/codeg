@@ -429,6 +429,10 @@ pub struct DelegationRequest {
     /// call by too: never the assistant it was resolved to.
     #[serde(skip)]
     pub asked: Option<DelegationTarget>,
+    /// What the call explicitly selected for this task (model / thinking).
+    /// Empty for every call that names neither — the pre-existing behaviour.
+    #[serde(default)]
+    pub overrides: DelegationOverrides,
 }
 
 impl DelegationRequest {

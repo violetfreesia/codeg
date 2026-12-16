@@ -791,15 +791,18 @@ fn format_terminal_error(message: &str, code: Option<&str>) -> String {
 /// result sniff.
 pub const CURSOR_IDENTITYLESS_MCP_TITLE: &str = "MCP: tool";
 
-/// Build the broker's `(agent_type, task, working_dir)` correlation key from
-/// a `delegate_to_agent` tool_call's `raw_input` JSON. All three are values
-/// the LLM passed identically to the ACP tool call and the MCP `tools/call`,
-/// so the triple uniquely identifies the call even when several
+/// Build the broker's `(target, task, working_dir, model, thinking)`
+/// correlation key from a `delegate_to_agent` tool_call's `raw_input` JSON.
+/// All of them are values the LLM passed identically to the ACP tool call and
+/// the MCP `tools/call`, so together they identify the call even when several
 /// `delegate_to_agent` invocations are in flight at once (and, unlike `task`
-/// alone, doesn't collide when two parallel calls target different agents —
-/// or different directories — with the same task text). `working_dir` is the
-/// LLM's explicit value (`None` when omitted), matching the broker's
-/// `DelegationRequest::requested_working_dir`.
+/// alone, don't collide when two parallel calls target different agents —
+/// different directories — or different models — with the same task text).
+/// `working_dir` is the LLM's explicit value (`None` when omitted), matching
+/// the broker's `DelegationRequest::requested_working_dir`; `model` /
+/// `thinking` are read by the same parser the listener reads them with
+/// (`DelegationOverrides::from_args`), matching its
+/// `DelegationRequest::overrides`.
 ///
 /// Two shapes are understood, in order:
 ///
@@ -810,11 +813,11 @@ pub const CURSOR_IDENTITYLESS_MCP_TITLE: &str = "MCP: tool";
 /// * opencode's code-mode `execute` payload, whose `code` string wraps the
 ///   real call — see [`extract_code_mode_match_key`].
 ///
-/// Returns `None` when neither shape yields a fully parseable
-/// `(target, task, working_dir)` — the broker then falls back to FIFO
-/// ordering. A missing key is strictly better than a wrong one: keyed entries
-/// are retained indefinitely and claimable ONLY by exact match, so a
-/// mismatched key would deadlock the correlation until teardown.
+/// Returns `None` when neither shape yields a fully parseable key — the broker
+/// then falls back to FIFO ordering. A missing key is strictly better than a
+/// wrong one: keyed entries are retained indefinitely and claimable ONLY by
+/// exact match, so a mismatched key would deadlock the correlation until
+/// teardown.
 fn extract_delegation_match_key(raw_input: Option<&str>) -> Option<DelegationMatchKey> {
     if let Some(key) = extract_args_match_key(raw_input) {
         return Some(key);
@@ -835,11 +838,15 @@ fn extract_args_match_key(raw_input: Option<&str>) -> Option<DelegationMatchKey>
     // The same parser the MCP listener dispatches the call with, so the
     // target here equals `DelegationRequest::target()` for the same arguments.
     let target = crate::acp::delegation::types::delegation_target_from_args(&args).ok()?;
-    Some(DelegationMatchKey {
+    // …and the same one for what the call explicitly selected, so a model /
+    // thinking level here equals `DelegationRequest::overrides` there.
+    let overrides = crate::acp::delegation::types::DelegationOverrides::from_args(&args);
+    Some(DelegationMatchKey::of(
         target,
         task,
         working_dir,
-    })
+        &overrides,
+    ))
 }
 
 /// Build the broker key from a code-mode `execute` payload: locate the
@@ -907,6 +914,13 @@ fn extract_code_mode_match_key(raw_input: Option<&str>) -> Option<DelegationMatc
     };
     let task_at = code_mode_find_key(code, region, b"task")?;
     let task = object_task_value(code, task_at)?;
+    // `model` / `thinking` are OPTIONAL in the key, exactly like
+    // `working_dir`: ABSENT yields `None`, but present-and-unreadable must
+    // bail the WHOLE key — the MCP side sees `Some(…)`, so a key that dropped
+    // it could never match (and two parallel calls differing only in the model
+    // would then bind to each other's card).
+    let model = code_mode_optional_string(code, region, b"model")?;
+    let thinking = code_mode_optional_string(code, region, b"thinking")?;
     let args = match bot {
         Some(bot) => serde_json::json!({ "bot": bot }),
         None => serde_json::json!({ "agent_type": agent_type }),
@@ -918,7 +932,28 @@ fn extract_code_mode_match_key(raw_input: Option<&str>) -> Option<DelegationMatc
         target,
         task,
         working_dir,
+        model,
+        thinking,
     })
+}
+
+/// An OPTIONAL string argument of a code-mode call: `Some(None)` when the key
+/// is absent, `Some(Some(value))` when it is present and readable — a blank
+/// value reading as absent, exactly as `DelegationOverrides::from_args` reads
+/// it — and `None` (bailing the whole key) when it is present but cannot be
+/// evaluated: a template with an interpolation, a variable, a concatenation.
+fn code_mode_optional_string(
+    code: &str,
+    region: (usize, usize),
+    key: &[u8],
+) -> Option<Option<String>> {
+    match code_mode_find_key(code, region, key) {
+        Some(at) => {
+            let raw = object_string_value(code, at)?;
+            Some(Some(raw.trim().to_string()).filter(|s| !s.is_empty()))
+        }
+        None => Some(None),
+    }
 }
 
 /// True when the call's argument list `(open, close)` holds exactly ONE
@@ -1515,6 +1550,84 @@ mod delegation_title_tests {
         );
     }
 
+    /// An explicit `model` / `thinking` is part of the key: two parallel calls
+    /// that differ only in the model they ask for are two different tasks, and
+    /// a key that ignored it would let one claim the other's card.
+    #[test]
+    fn extract_match_key_pulls_the_explicit_selection() {
+        let raw = r#"{"agent_type":"pi","task":"review","model":"  b/two  ","thinking":"high"}"#;
+        let key = extract_delegation_match_key(Some(raw)).expect("key parses");
+        assert_eq!(key.model.as_deref(), Some("b/two"));
+        assert_eq!(key.thinking.as_deref(), Some("high"));
+
+        // Blank / non-string select nothing, exactly as the listener reads them.
+        let blank = r#"{"agent_type":"pi","task":"review","model":"  ","thinking":3}"#;
+        let key = extract_delegation_match_key(Some(blank)).expect("key parses");
+        assert_eq!(key.model, None);
+        assert_eq!(key.thinking, None);
+
+        // Two calls differing only in the model are different keys.
+        let cheap = extract_delegation_match_key(Some(
+            r#"{"agent_type":"pi","task":"review","model":"a/one"}"#,
+        ))
+        .unwrap();
+        let strong = extract_delegation_match_key(Some(
+            r#"{"agent_type":"pi","task":"review","model":"b/two"}"#,
+        ))
+        .unwrap();
+        assert_ne!(cheap, strong);
+    }
+
+    /// The code-mode shape reads the same two fields, and bails the WHOLE key
+    /// when one of them is present but cannot be evaluated — a key missing a
+    /// value the MCP side has could never be claimed.
+    #[test]
+    fn code_mode_key_pulls_the_explicit_selection() {
+        let code = r#"tools["codeg-mcp"].delegate_to_agent({ agent_type: "pi", model: "b/two", thinking: "high", task: "review" })"#;
+        let raw = serde_json::json!({ "code": code }).to_string();
+        let key = extract_delegation_match_key(Some(&raw)).expect("code-mode key parses");
+        assert_eq!(key.model.as_deref(), Some("b/two"));
+        assert_eq!(key.thinking.as_deref(), Some("high"));
+
+        // Absent → None; blank → None (as `DelegationOverrides::from_args`
+        // reads it).
+        let bare = r#"{"code":"tools[\"codeg-mcp\"].delegate_to_agent({ agent_type: \"pi\", task: \"t\" })"}"#;
+        let key = extract_delegation_match_key(Some(bare)).expect("bare key parses");
+        assert_eq!(key.model, None);
+        assert_eq!(key.thinking, None);
+        let blank = r#"{"code":"tools[\"codeg-mcp\"].delegate_to_agent({ agent_type: \"pi\", model: \"  \", task: \"t\" })"}"#;
+        let key = extract_delegation_match_key(Some(blank)).expect("blank key parses");
+        assert_eq!(key.model, None);
+
+        // Present but unevaluable → no key at all.
+        let interpolated = r#"{"code":"tools[\"codeg-mcp\"].delegate_to_agent({ agent_type: \"pi\", model: `pick-${n}`, task: \"t\" })"}"#;
+        assert!(extract_delegation_match_key(Some(interpolated)).is_none());
+    }
+
+    /// The two sides must agree byte-for-byte on a call that selects a model.
+    #[test]
+    fn code_mode_key_matches_the_mcp_side_with_a_selection() {
+        use crate::acp::delegation::types::{delegation_target_from_args, DelegationOverrides};
+        let mcp_args = serde_json::json!({
+            "agent_type": "pi",
+            "task": "review",
+            "model": "b/two",
+            "thinking": "high",
+        });
+        let request_key = DelegationMatchKey::of(
+            delegation_target_from_args(&mcp_args).unwrap(),
+            "review".to_string(),
+            None,
+            &DelegationOverrides::from_args(&mcp_args),
+        );
+        let code = r#"tools["codeg-mcp"].delegate_to_agent({ agent_type: "pi", task: "review", model: "b/two", thinking: "high" })"#;
+        let raw = serde_json::json!({ "code": code }).to_string();
+        assert_eq!(
+            extract_delegation_match_key(Some(&raw)).expect("acp key parses"),
+            request_key
+        );
+    }
+
     #[test]
     fn extract_match_key_working_dir_none_when_omitted() {
         // The common case: the LLM omits working_dir, so the key's working_dir
@@ -1697,6 +1810,8 @@ mod delegation_title_tests {
             target: delegation_target_from_args(&mcp_args).unwrap(),
             task: task.to_string(),
             working_dir: Some(working_dir.to_string()),
+            model: None,
+            thinking: None,
         };
         let code = r#"await tools["codeg-mcp"].delegate_to_agent({ agent_type: "codex", working_dir: "/tmp/对拍", task: `review 对拍\nsecond\tline ✓` })"#;
         let raw = serde_json::json!({ "code": code }).to_string();
@@ -1711,6 +1826,8 @@ mod delegation_title_tests {
             target: delegation_target_from_args(&mcp_args).unwrap(),
             task: task_ls.to_string(),
             working_dir: None,
+            model: None,
+            thinking: None,
         };
         let code_ls = "tools[\"codeg-mcp\"].delegate_to_agent({ agent_type: \"codex\", task: `seg\u{2028}a\u{2029}b` })";
         let raw = serde_json::json!({ "code": code_ls }).to_string();
@@ -2172,6 +2289,8 @@ mod delegation_registration_tests {
             target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
             task: task.to_string(),
             working_dir: None,
+            model: None,
+            thinking: None,
         }
     }
 
@@ -4396,6 +4515,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "toolu_1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )
@@ -4624,6 +4744,7 @@ mod tests {
             requested_working_dir: None,
             external_handle: None,
             assistant: None,
+            overrides: Default::default(),
             asked: None,
         }
     }

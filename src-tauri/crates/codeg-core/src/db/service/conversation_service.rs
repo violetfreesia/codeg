@@ -2870,6 +2870,7 @@ mod tests {
             parent_conversation_id: parent.id,
             parent_tool_use_id: "tu-1".into(),
             delegation_call_id: "call-1".into(),
+            overrides: Default::default(),
             assistant: None,
         };
         let child = create_with_delegation(
@@ -2962,6 +2963,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )
@@ -2977,6 +2979,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-2".into(),
                 delegation_call_id: "call-2".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )
@@ -3026,6 +3029,7 @@ mod tests {
             parent_conversation_id: child,
             parent_tool_use_id: "tu-2".into(),
             delegation_call_id: "call-2".into(),
+            overrides: Default::default(),
             assistant: None,
         };
         create_with_delegation(
@@ -4712,6 +4716,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-activity".into(),
                 delegation_call_id: "call-activity".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )
@@ -4773,6 +4778,7 @@ mod tests {
                 parent_conversation_id: regular.id,
                 parent_tool_use_id: "tu-kind".into(),
                 delegation_call_id: "call-kind".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )
@@ -4993,6 +4999,7 @@ mod tests {
                 parent_conversation_id: child,
                 parent_tool_use_id: "tu-2".into(),
                 delegation_call_id: "call-2".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )
@@ -5010,6 +5017,7 @@ mod tests {
                 parent_conversation_id: root,
                 parent_tool_use_id: "tu-3".into(),
                 delegation_call_id: "call-3".into(),
+                overrides: Default::default(),
                 assistant: None,
             }),
         )

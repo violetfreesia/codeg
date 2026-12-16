@@ -5114,6 +5114,30 @@ mod tests {
         assert!(required.iter().any(|v| v == "task_ids"));
     }
 
+    /// The explicit per-task selection rides `delegate_to_agent`, both
+    /// optional: naming neither leaves the call exactly as it was.
+    #[tokio::test]
+    async fn delegate_to_agent_takes_model_and_thinking() {
+        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let resp = unwrap_respond(dispatch_for_test(line).await);
+        let tools = resp.result.unwrap()["tools"].clone();
+        let delegate = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "delegate_to_agent")
+            .unwrap();
+        let props = &delegate["inputSchema"]["properties"];
+        assert_eq!(props["model"]["type"], "string");
+        assert_eq!(props["thinking"]["type"], "string");
+        // Neither selection is required: `task` is all a call must carry (the
+        // assistant rewrite makes it the only required field).
+        let required = delegate["inputSchema"]["required"].as_array().unwrap();
+        assert!(!required.iter().any(|v| v == "model"));
+        assert!(!required.iter().any(|v| v == "thinking"));
+        assert!(required.iter().any(|v| v == "task"));
+    }
+
     #[tokio::test]
     async fn custom_agents_extend_the_delegate_enum_after_the_builtins() {
         let mut ctx = ctx();
