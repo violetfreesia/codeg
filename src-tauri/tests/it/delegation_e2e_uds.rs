@@ -926,3 +926,329 @@ async fn end_to_end_uds_assistant_delegation() {
     let link = send.link.assistant.expect("the child row learns its assistant");
     assert_eq!((link.id, link.bot_uid.as_deref()), (None, Some("u-12")));
 }
+
+// ── Explicit per-task model / thinking, and get_agent_options ──────────────
+
+fn select_option(
+    id: &str,
+    category: Option<&str>,
+    current: &str,
+    values: &[&str],
+) -> codeg_lib::acp::types::SessionConfigOptionInfo {
+    use codeg_lib::acp::types::{
+        SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
+        SessionConfigSelectOptionInfo,
+    };
+    SessionConfigOptionInfo {
+        id: id.to_string(),
+        name: id.to_string(),
+        description: None,
+        category: category.map(str::to_string),
+        kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+            current_value: current.to_string(),
+            options: values
+                .iter()
+                .map(|v| SessionConfigSelectOptionInfo {
+                    value: v.to_string(),
+                    name: v.to_string(),
+                    description: None,
+                    reasoning_efforts: None,
+                })
+                .collect(),
+            groups: Vec::new(),
+        }),
+        recommended_value: None,
+    }
+}
+
+/// What pi advertises when it runs `model` at `thinking`.
+fn pi_snapshot(
+    model: &str,
+    thinking: &str,
+    unapplied: &[&str],
+) -> codeg_lib::acp::types::AgentOptionsSnapshot {
+    codeg_lib::acp::types::AgentOptionsSnapshot {
+        config_options: vec![
+            select_option("model", Some("model"), model, &["a/one", "b/two"]),
+            select_option(
+                "thought_level",
+                Some("thought_level"),
+                thinking,
+                &["low", "high"],
+            ),
+        ],
+        unapplied_config_ids: unapplied.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+async fn selection_tokens() -> Arc<TokenRegistry> {
+    let tokens = Arc::new(TokenRegistry::default());
+    tokens
+        .register(
+            "tok".into(),
+            TokenEntry {
+                agent_hosts_tools: false,
+                parent_connection_id: "p1".into(),
+                working_dir: PathBuf::from("/tmp"),
+            },
+        )
+        .await;
+    tokens
+}
+
+fn selection_listener(
+    broker: Arc<DelegationBroker>,
+    tokens: Arc<TokenRegistry>,
+) -> Arc<DelegationListener> {
+    DelegationListener::new(
+        broker,
+        tokens,
+        Arc::new(FixedParent(1)) as Arc<dyn ParentSessionLookup>,
+        Arc::new(NoFeedback) as Arc<dyn codeg_lib::acp::feedback::SessionFeedbackAccess>,
+        Arc::new(StubQuestions::default()) as Arc<dyn SessionQuestionAccess>,
+        Arc::new(NoSessionInfo) as Arc<dyn codeg_lib::acp::session_info::SessionInfoAccess>,
+        Arc::new(NoTaskTools) as Arc<dyn codeg_lib::acp::work_task_tools::WorkTaskToolAccess>,
+        Arc::new(NoAuthoring) as Arc<dyn codeg_lib::acp::chat_authoring::ChatAuthoringAccess>,
+        Arc::new(codeg_lib::acp::browser_tools::NoBrowserTabs)
+            as Arc<dyn codeg_lib::acp::browser_tools::BrowserToolAccess>,
+        Arc::new(codeg_lib::acp::computer_tools::NoComputerDesktop)
+            as Arc<dyn codeg_lib::acp::computer_tools::ComputerToolAccess>,
+        Arc::new(codeg_lib::acp::result_tool::NoResultTool),
+    )
+}
+
+/// Bind a listener on a freshly-named socket and wait for it to be servable.
+async fn serve_selection_listener(
+    broker: Arc<DelegationBroker>,
+    tokens: Arc<TokenRegistry>,
+    name: &str,
+) -> (tempfile::TempDir, PathBuf, tokio::task::JoinHandle<()>) {
+    let dir = socket_dir();
+    let socket = dir.path().join(name);
+    let listener = selection_listener(broker, tokens);
+    let socket_for_listener = socket.clone();
+    let task = tokio::spawn(async move {
+        let _ = listener.run(socket_for_listener).await;
+    });
+    for _ in 0..50 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(socket.exists(), "listener never bound the socket");
+    (dir, socket, task)
+}
+
+/// A `delegate_to_agent` call that names a model and a thinking level: both
+/// reach the child, the child is asked to confirm them BEFORE its first
+/// prompt, and the selection rides the link onto the child row.
+#[tokio::test]
+async fn end_to_end_uds_explicit_selection_reaches_the_child() {
+    use codeg_lib::acp::delegation::options::ConfigConfirmation;
+
+    let mock = Arc::new(MockSpawner::new());
+    mock.queue_spawn(Ok("child-conn-1".into())).await;
+    mock.queue_confirm(Ok(ConfigConfirmation::Applied)).await;
+    mock.queue_send(Ok(77)).await;
+    let broker = Arc::new(DelegationBroker::new(
+        mock.clone() as Arc<dyn ConnectionSpawner>,
+        Arc::new(AlwaysRoot) as Arc<dyn ConversationDepthLookup>,
+    ));
+    broker
+        .set_config(DelegationConfig {
+            enabled: true,
+            depth_limit: 8,
+            ..DelegationConfig::default()
+        })
+        .await;
+
+    let (_dir, socket, listener_task) =
+        serve_selection_listener(broker, selection_tokens().await, "codeg-e2e-select.sock").await;
+
+    let req = BrokerRequest {
+        token: "tok".into(),
+        parent_connection_id: "p1".into(),
+        parent_tool_use_id: "pt-1".into(),
+        external_handle: None,
+        input: json!({
+            "agent_type": "pi",
+            "task": "review the diff",
+            "model": "b/two",
+            "thinking": "high",
+        }),
+    };
+    let ack = client_round_trip(&socket.to_string_lossy(), &req)
+        .await
+        .expect("client round-trip");
+    listener_task.abort();
+
+    assert_eq!(ack.outcome["status"], "running");
+    let spawn = mock.spawn_args.lock().await[0].clone();
+    assert_eq!(spawn.preferred_config_values["model"], "b/two");
+    assert_eq!(spawn.preferred_config_values["thought_level"], "high");
+    let confirm = mock.confirm_args.lock().await[0].clone();
+    assert_eq!(confirm.conn_id, "child-conn-1");
+    assert_eq!(confirm.expected["model"], "b/two");
+    assert_eq!(confirm.expected["thought_level"], "high");
+    let send = mock.send_args.lock().await[0].clone();
+    assert_eq!(send.link.overrides.model.as_deref(), Some("b/two"));
+    assert_eq!(send.link.overrides.thinking.as_deref(), Some("high"));
+}
+
+/// The child does not hold the model the call asked for: the task fails with
+/// what the target would have accepted, and is never sent.
+#[tokio::test]
+async fn end_to_end_uds_unhonored_selection_fails_without_running() {
+    use codeg_lib::acp::delegation::options::{ConfigConfirmation, ConfigMismatch};
+
+    let mock = Arc::new(MockSpawner::new());
+    mock.queue_spawn(Ok("child-conn-1".into())).await;
+    mock.queue_confirm(Ok(ConfigConfirmation::Mismatched(vec![ConfigMismatch {
+        config_id: "model".into(),
+        requested: "b/two".into(),
+        actual: Some("a/one".into()),
+        available: vec!["a/one".into()],
+    }])))
+    .await;
+    let broker = Arc::new(DelegationBroker::new(
+        mock.clone() as Arc<dyn ConnectionSpawner>,
+        Arc::new(AlwaysRoot) as Arc<dyn ConversationDepthLookup>,
+    ));
+    broker
+        .set_config(DelegationConfig {
+            enabled: true,
+            depth_limit: 8,
+            ..DelegationConfig::default()
+        })
+        .await;
+
+    let (_dir, socket, listener_task) =
+        serve_selection_listener(broker, selection_tokens().await, "codeg-e2e-unhonored.sock")
+            .await;
+
+    let req = BrokerRequest {
+        token: "tok".into(),
+        parent_connection_id: "p1".into(),
+        parent_tool_use_id: "pt-1".into(),
+        external_handle: None,
+        input: json!({ "agent_type": "pi", "task": "review the diff", "model": "b/two" }),
+    };
+    let resp = client_round_trip(&socket.to_string_lossy(), &req)
+        .await
+        .expect("client round-trip");
+    listener_task.abort();
+
+    assert_eq!(resp.outcome["status"], "failed");
+    assert_eq!(resp.outcome["error_code"], "invalid_model");
+    assert_eq!(resp.outcome["error"]["requested"], "b/two");
+    assert_eq!(resp.outcome["error"]["available"], json!(["a/one"]));
+    assert!(
+        mock.send_args.lock().await.is_empty(),
+        "the task was never sent"
+    );
+    assert_eq!(mock.disconnects.lock().await.as_slice(), &["child-conn-1"]);
+}
+
+/// `get_agent_options` over the wire: the models, the thinking levels of the
+/// model it names, and what a delegation that names neither would use.
+#[tokio::test]
+async fn end_to_end_uds_agent_options() {
+    use codeg_lib::acp::delegation::transport::{
+        client_agent_options_round_trip, BrokerAgentOptionsRequest,
+    };
+
+    let mock = Arc::new(MockSpawner::new());
+    mock.queue_describe(Ok((pi_snapshot("b/two", "high", &[]), false)))
+        .await;
+    let broker = Arc::new(DelegationBroker::new(
+        mock.clone() as Arc<dyn ConnectionSpawner>,
+        Arc::new(AlwaysRoot) as Arc<dyn ConversationDepthLookup>,
+    ));
+    broker
+        .set_config(DelegationConfig {
+            enabled: true,
+            depth_limit: 8,
+            ..DelegationConfig::default()
+        })
+        .await;
+
+    let (_dir, socket, listener_task) =
+        serve_selection_listener(broker, selection_tokens().await, "codeg-e2e-options.sock").await;
+
+    let req = BrokerAgentOptionsRequest {
+        token: "tok".into(),
+        input: json!({ "agent_type": "pi", "model": "b/two" }),
+    };
+    let resp = client_agent_options_round_trip(&socket.to_string_lossy(), &req)
+        .await
+        .expect("agent options round-trip");
+    listener_task.abort();
+
+    assert_eq!(resp.outcome["status"], "ok");
+    assert_eq!(resp.outcome["agent_type"], "pi");
+    assert_eq!(resp.outcome["models"][0]["id"], "a/one");
+    assert_eq!(resp.outcome["models"][1]["name"], "b/two");
+    assert_eq!(resp.outcome["defaults"]["model"], "b/two");
+    assert_eq!(resp.outcome["thinking"]["model"], "b/two");
+    assert_eq!(resp.outcome["thinking"]["levels"], json!(["low", "high"]));
+    assert_eq!(
+        resp.outcome["capabilities"],
+        json!({ "model": true, "thinking": true })
+    );
+    assert_eq!(resp.outcome["cached"], false);
+    // The probe was asked to switch to the named model first.
+    let describe = mock.describe_args.lock().await[0].clone();
+    assert_eq!(describe.preferred_config_values["model"], "b/two");
+    assert_eq!(describe.working_dir.as_deref(), Some("/tmp"));
+}
+
+/// A model the target does not offer is refused — never answered with the
+/// levels of the model the probe actually runs.
+#[tokio::test]
+async fn end_to_end_uds_agent_options_refuses_an_unknown_model() {
+    use codeg_lib::acp::delegation::transport::{
+        client_agent_options_round_trip, BrokerAgentOptionsRequest,
+    };
+
+    let mock = Arc::new(MockSpawner::new());
+    mock.queue_describe(Ok((pi_snapshot("a/one", "low", &["model"]), false)))
+        .await;
+    let broker = Arc::new(DelegationBroker::new(
+        mock.clone() as Arc<dyn ConnectionSpawner>,
+        Arc::new(AlwaysRoot) as Arc<dyn ConversationDepthLookup>,
+    ));
+    broker
+        .set_config(DelegationConfig {
+            enabled: true,
+            depth_limit: 8,
+            ..DelegationConfig::default()
+        })
+        .await;
+
+    let (_dir, socket, listener_task) = serve_selection_listener(
+        broker,
+        selection_tokens().await,
+        "codeg-e2e-options-unknown.sock",
+    )
+    .await;
+
+    let req = BrokerAgentOptionsRequest {
+        token: "tok".into(),
+        input: json!({ "agent_type": "pi", "model": "nope/nope" }),
+    };
+    let resp = client_agent_options_round_trip(&socket.to_string_lossy(), &req)
+        .await
+        .expect("agent options round-trip");
+    listener_task.abort();
+
+    assert_eq!(resp.outcome["status"], "failed");
+    assert_eq!(resp.outcome["error"]["code"], "invalid_model");
+    assert_eq!(resp.outcome["error"]["requested"], "nope/nope");
+    assert_eq!(
+        resp.outcome["error"]["available"],
+        json!(["a/one", "b/two"])
+    );
+    assert!(resp.outcome.get("thinking").is_none());
+}
