@@ -4435,6 +4435,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Lecture de la session {session}",
         "getSessionInfoNoId": "Lecture d’une session",
+        "getCurrentSession": "Lecture de la session en cours",
+        "setSessionTitle": "Renommage de la session en {title}",
+        "setSessionTitleNoTitle": "Renommage de la session en cours",
         "taskProgress": "Progression : {message}",
         "taskProgressNoMessage": "Signalement de la progression",
         "taskComplete": "Tâche terminée · {verdict}",

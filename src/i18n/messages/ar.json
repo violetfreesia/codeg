@@ -4435,6 +4435,9 @@
       "codegMcpTool": {
         "getSessionInfo": "قراءة المحادثة {session}",
         "getSessionInfoNoId": "قراءة محادثة",
+        "getCurrentSession": "قراءة المحادثة الحالية",
+        "setSessionTitle": "إعادة تسمية المحادثة إلى {title}",
+        "setSessionTitleNoTitle": "إعادة تسمية المحادثة الحالية",
         "taskProgress": "التقدم: {message}",
         "taskProgressNoMessage": "الإبلاغ عن تقدم المهمة",
         "taskComplete": "انتهت المهمة · {verdict}",

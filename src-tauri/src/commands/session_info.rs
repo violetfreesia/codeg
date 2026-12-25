@@ -21,11 +21,16 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::session_info::{
-    SessionInfo, SessionInfoAccess, SessionInfoConfig, SessionInfoRuntimeConfig, SessionMessageItem,
-    SessionMessages, MAX_SESSION_MESSAGES,
+    normalize_session_title, SessionInfo, SessionInfoAccess, SessionInfoConfig,
+    SessionInfoRuntimeConfig, SessionMessageItem, SessionMessages, SessionTitleUpdateOutcome,
+    MAX_SESSION_MESSAGES,
 };
 use crate::app_error::AppCommandError;
-use crate::commands::conversations::get_folder_conversation_core;
+use crate::chat_channel::manager::ChatChannelManager;
+use crate::commands::conversations::{
+    emit_conversation_upsert, get_folder_conversation_core,
+    sync_conversation_title_to_channels_core, update_conversation_title_core,
+};
 use crate::db::service::{app_metadata_service, conversation_service, folder_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
@@ -69,11 +74,15 @@ const PARSE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_CONCURRENT_PARSES: usize = 4;
 
 /// Production [`SessionInfoAccess`]: resolves a session by codeg conversation id
-/// against the DB + on-disk transcript. Wraps an `Arc<AppDatabase>` (like
+/// against the DB + on-disk transcript, and updates the current session's title
+/// with live UI broadcast + chat-channel sync. Wraps an `Arc<AppDatabase>` (like
 /// `DbDepthLookup` / `DbChildStatusLookup`) plus a semaphore bounding concurrent
-/// transcript parses. Construct via [`DbSessionInfoLookup::new`].
+/// transcript parses. Construct via [`DbSessionInfoLookup::new`] or
+/// [`DbSessionInfoLookup::with_runtime`].
 pub struct DbSessionInfoLookup {
     pub db: Arc<AppDatabase>,
+    pub emitter: EventEmitter,
+    pub chat_channel_manager: Option<ChatChannelManager>,
     /// Limits concurrent `get_folder_conversation_core` parses (see
     /// [`MAX_CONCURRENT_PARSES`]).
     parse_limit: Arc<tokio::sync::Semaphore>,
@@ -83,6 +92,21 @@ impl DbSessionInfoLookup {
     pub fn new(db: Arc<AppDatabase>) -> Self {
         Self {
             db,
+            emitter: EventEmitter::Noop,
+            chat_channel_manager: None,
+            parse_limit: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PARSES)),
+        }
+    }
+
+    pub fn with_runtime(
+        db: Arc<AppDatabase>,
+        emitter: EventEmitter,
+        chat_channel_manager: ChatChannelManager,
+    ) -> Self {
+        Self {
+            db,
+            emitter,
+            chat_channel_manager: Some(chat_channel_manager),
             parse_limit: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PARSES)),
         }
     }
@@ -112,6 +136,7 @@ impl SessionInfoAccess for DbSessionInfoLookup {
             external_id: summary.external_id.clone(),
             agent_type: Some(agent_type_str(summary.agent_type)),
             title: summary.title.clone().filter(|t| !t.trim().is_empty()),
+            title_locked: Some(summary.title_locked),
             status: Some(summary.status.clone()),
             model: summary.model.clone(),
             git_branch: summary.git_branch.clone(),
@@ -173,6 +198,43 @@ impl SessionInfoAccess for DbSessionInfoLookup {
             }
         }
         info
+    }
+
+    async fn update_title(&self, session_id: i32, title: String) -> SessionTitleUpdateOutcome {
+        let clean_title = match normalize_session_title(&title) {
+            Ok(t) => t,
+            Err(note) => return SessionTitleUpdateOutcome::rejected(note),
+        };
+        let conn = &self.db.conn;
+        let existing = match conversation_service::get_by_id(conn, session_id).await {
+            Ok(s) => s,
+            Err(_) => {
+                return SessionTitleUpdateOutcome::rejected(format!(
+                    "No session matches id {session_id}. It may have been deleted."
+                ));
+            }
+        };
+        let previous_title = existing.title.filter(|t| !t.trim().is_empty());
+
+        if let Err(err) =
+            update_conversation_title_core(conn, session_id, clean_title.clone()).await
+        {
+            return SessionTitleUpdateOutcome::rejected(format!(
+                "Failed to update session title: {err}"
+            ));
+        }
+        emit_conversation_upsert(&self.emitter, conn, session_id).await;
+        if let Some(ref ccm) = self.chat_channel_manager {
+            sync_conversation_title_to_channels_core(conn, ccm, session_id).await;
+        }
+        SessionTitleUpdateOutcome {
+            updated: true,
+            session_id: Some(session_id),
+            previous_title,
+            title: Some(clean_title),
+            title_locked: true,
+            note: None,
+        }
     }
 }
 
@@ -671,5 +733,58 @@ mod tests {
         let info = lookup.resolve(999_999, 10).await;
         assert!(!info.found);
         assert_eq!(info.session_id, 999_999);
+    }
+
+    #[tokio::test]
+    async fn update_title_persists_locks_and_returns_previous_title() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let folder = crate::db::service::folder_service::add_folder(&db.conn, "/tmp/session-title-test")
+            .await
+            .unwrap();
+        let conv = conversation_service::create(
+            &db.conn,
+            folder.id,
+            AgentType::ClaudeCode,
+            Some("Old title".into()),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let lookup = DbSessionInfoLookup::new(Arc::new(AppDatabase {
+            conn: db.conn.clone(),
+        }));
+        let before = lookup.resolve(conv.id, 0).await;
+        assert!(before.found);
+        assert_eq!(before.title.as_deref(), Some("Old title"));
+        assert_eq!(before.title_locked, Some(false));
+
+        let outcome = lookup
+            .update_title(conv.id, "  New\n  Title  ".into())
+            .await;
+        assert!(outcome.updated);
+        assert_eq!(outcome.session_id, Some(conv.id));
+        assert_eq!(outcome.previous_title.as_deref(), Some("Old title"));
+        assert_eq!(outcome.title.as_deref(), Some("New Title"));
+        assert!(outcome.title_locked);
+
+        let after = lookup.resolve(conv.id, 0).await;
+        assert_eq!(after.title.as_deref(), Some("New Title"));
+        assert_eq!(after.title_locked, Some(true));
+
+        // Subsequent auto-title refresh must not overwrite the locked title.
+        let overwritten = conversation_service::refresh_auto_title(
+            &db.conn,
+            conv.id,
+            "Auto title".into(),
+        )
+        .await
+        .unwrap();
+        assert!(!overwritten);
+
+        // Blank title is rejected cleanly without touching the row.
+        let rejected = lookup.update_title(conv.id, "   \n ".into()).await;
+        assert!(!rejected.updated);
+        assert!(rejected.note.is_some());
     }
 }

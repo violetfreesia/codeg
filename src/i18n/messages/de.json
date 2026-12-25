@@ -4435,6 +4435,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Sitzung {session} wird gelesen",
         "getSessionInfoNoId": "Sitzung wird gelesen",
+        "getCurrentSession": "Aktuelle Sitzung wird gelesen",
+        "setSessionTitle": "Sitzung wird in {title} umbenannt",
+        "setSessionTitleNoTitle": "Aktuelle Sitzung wird umbenannt",
         "taskProgress": "Fortschritt: {message}",
         "taskProgressNoMessage": "Aufgabenfortschritt wird gemeldet",
         "taskComplete": "Aufgabe beendet · {verdict}",

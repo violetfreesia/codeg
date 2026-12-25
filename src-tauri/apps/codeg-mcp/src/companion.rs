@@ -60,10 +60,11 @@ use codeg_protocol::acp::delegation::transport::{
     client_computer_clipboard_round_trip, client_computer_launch_round_trip,
     client_computer_snapshot_round_trip, client_computer_verify_round_trip,
     client_computer_windows_round_trip, client_create_automation_round_trip,
-    client_create_work_task_round_trip, client_feedback_round_trip,
-    client_list_assistants_round_trip, client_ping, client_result_schema_round_trip,
-    client_resume_task_round_trip, client_round_trip, client_session_round_trip,
-    client_status_round_trip, client_steer_task_round_trip, client_submit_result_round_trip,
+    client_create_work_task_round_trip, client_current_session_round_trip,
+    client_feedback_round_trip, client_list_assistants_round_trip, client_ping,
+    client_result_schema_round_trip, client_resume_task_round_trip, client_round_trip,
+    client_session_round_trip, client_set_session_title_round_trip, client_status_round_trip,
+    client_steer_task_round_trip, client_submit_result_round_trip,
     client_task_complete_round_trip, client_task_progress_round_trip, BrokerAgentOptionsRequest,
     BrokerAskRequest, BrokerBrowserActRequest, BrokerBrowserCaptureRequest,
     BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest,
@@ -72,13 +73,14 @@ use codeg_protocol::acp::delegation::transport::{
     BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerClipboardRequest,
     BrokerComputerLaunchRequest, BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest,
     BrokerComputerWindowsRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerRequest, BrokerResponse,
-    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest,
+    BrokerCurrentSessionRequest, BrokerFeedbackRequest, BrokerListAssistantsRequest,
+    BrokerRequest, BrokerResponse, BrokerResultSchemaRequest, BrokerResumeTaskRequest,
+    BrokerSessionRequest, BrokerSetSessionTitleRequest, BrokerStatusRequest,
     BrokerSteerTaskRequest, BrokerSubmitResultRequest, BrokerTaskCompleteRequest,
     BrokerTaskProgressRequest, ThreadReply,
 };
 use codeg_protocol::acp::question::parse_questions;
-use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
+use codeg_protocol::acp::session_info::{normalize_session_title, MAX_SESSION_MESSAGES};
 use codeg_protocol::models::automation::AutomationAction;
 
 /// Upper bound on one broker-side cancel round-trip. Bounds both
@@ -302,7 +304,7 @@ impl CompanionFeatures {
         match name {
             "check_user_feedback" => self.feedback,
             "ask_user_question" => self.ask,
-            "get_session_info" => self.sessions,
+            "get_session_info" | "get_current_session" | "set_session_title" => self.sessions,
             "task_progress" | "task_complete" => self.tasks,
             "submit_result" => self.result,
             "create_automation" => self.automations,
@@ -1394,6 +1396,46 @@ async fn build_tools_call_spawn(
             let round_trip =
                 Box::pin(async move { client_session_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_session_result).await
+        }
+        "get_current_session" => {
+            let req = BrokerCurrentSessionRequest {
+                token: ctx.token.clone(),
+            };
+            let round_trip =
+                Box::pin(async move { client_current_session_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_session_result).await
+        }
+        "set_session_title" => {
+            let raw_title = match arguments.get("title").and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => {
+                    return LineAction::Respond(err(
+                        id,
+                        -32602,
+                        "set_session_title requires a non-empty string `title`",
+                    ));
+                }
+            };
+            let title = match normalize_session_title(raw_title) {
+                Ok(t) => t,
+                Err(msg) => {
+                    return LineAction::Respond(err(id, -32602, &msg));
+                }
+            };
+            let req = BrokerSetSessionTitleRequest {
+                token: ctx.token.clone(),
+                title,
+            };
+            let round_trip =
+                Box::pin(async move { client_set_session_title_round_trip(&socket, &req).await });
+            register_and_spawn(
+                inflight,
+                id,
+                None,
+                round_trip,
+                render_session_title_update_result,
+            )
+            .await
         }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
@@ -2620,6 +2662,42 @@ pub fn render_session_result(outcome: &Value) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": false,
+        "structuredContent": outcome.clone(),
+    })
+}
+
+/// Map the `set_session_title` round-trip outcome (a serialized
+/// `codeg_lib::acp::session_info::SessionTitleUpdateOutcome`) into an MCP
+/// `tools/call` result.
+pub fn render_session_title_update_result(outcome: &Value) -> Value {
+    let updated = outcome
+        .get("updated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let text = if updated {
+        let id = outcome.get("session_id").and_then(|v| v.as_i64());
+        let new_title = outcome
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let prev_title = outcome.get("previous_title").and_then(|v| v.as_str());
+        match (id, prev_title) {
+            (Some(id), Some(prev)) if prev != new_title => {
+                format!("Updated session #{id} title from \"{prev}\" to \"{new_title}\" (locked).")
+            }
+            (Some(id), _) => format!("Updated session #{id} title to \"{new_title}\" (locked)."),
+            (None, _) => format!("Updated session title to \"{new_title}\" (locked)."),
+        }
+    } else {
+        outcome
+            .get("note")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Failed to update session title.")
+            .to_string()
+    };
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": !updated,
         "structuredContent": outcome.clone(),
     })
 }
@@ -4780,7 +4858,15 @@ fn render_session_summary_text(o: &Value) -> String {
     let agent = s("agent_type").unwrap_or("unknown");
     let mut out = format!("Session #{id} ({agent})\n");
     if let Some(t) = s("title") {
-        out.push_str(&format!("Title: {t}\n"));
+        let locked = o
+            .get("title_locked")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if locked {
+            out.push_str(&format!("Title: {t} (locked)\n"));
+        } else {
+            out.push_str(&format!("Title: {t}\n"));
+        }
     }
     let mut meta: Vec<String> = Vec::new();
     if let Some(v) = s("status") {
@@ -6206,12 +6292,14 @@ mod tests {
 
     #[tokio::test]
     async fn tools_list_includes_session_only_when_enabled() {
-        // Default ctx is delegation-only: get_session_info must NOT appear.
+        // Default ctx is delegation-only: session tools must NOT appear.
         let names = list_tool_names(
             dispatch_for_test(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(!names.contains(&"get_session_info".to_string()));
-        // sessions feature on → exactly that one tool surfaces.
+        assert!(!names.contains(&"get_current_session".to_string()));
+        assert!(!names.contains(&"set_session_title".to_string()));
+        // sessions feature on → exactly the three session tools surface.
         let names = list_tool_names(
             dispatch_with_features(
                 SESSIONS_ONLY,
@@ -6219,7 +6307,84 @@ mod tests {
             )
             .await,
         );
-        assert_eq!(names, vec!["get_session_info".to_string()]);
+        assert_eq!(
+            names,
+            vec![
+                "get_session_info".to_string(),
+                "get_current_session".to_string(),
+                "set_session_title".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn get_current_session_and_set_session_title_dispatch_and_validate() {
+        let current = json!({
+            "jsonrpc": "2.0", "id": 34, "method": "tools/call",
+            "params": { "name": "get_current_session", "arguments": {} }
+        })
+        .to_string();
+        assert!(matches!(
+            dispatch_with_features(SESSIONS_ONLY, &current).await,
+            LineAction::Spawn(_)
+        ));
+        // Off by default when sessions feature is disabled.
+        let err_off = unwrap_respond(dispatch_for_test(&current).await)
+            .error
+            .unwrap();
+        assert_eq!(err_off.code, -32602);
+        assert!(err_off.message.contains("unknown tool"));
+
+        let rename_ok = json!({
+            "jsonrpc": "2.0", "id": 35, "method": "tools/call",
+            "params": { "name": "set_session_title", "arguments": { "title": "Fix auth flow" } }
+        })
+        .to_string();
+        assert!(matches!(
+            dispatch_with_features(SESSIONS_ONLY, &rename_ok).await,
+            LineAction::Spawn(_)
+        ));
+
+        for bad_args in [
+            json!({}),
+            json!({ "title": "" }),
+            json!({ "title": "   \n\t " }),
+            json!({ "title": 123 }),
+            json!({ "title": "x".repeat(201) }),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 36, "method": "tools/call",
+                "params": { "name": "set_session_title", "arguments": bad_args }
+            })
+            .to_string();
+            let resp = unwrap_respond(dispatch_with_features(SESSIONS_ONLY, &line).await);
+            let e = resp.error.expect("bad title must be rejected");
+            assert_eq!(e.code, -32602);
+            assert!(e.message.contains("title"));
+        }
+
+        let rendered = render_session_title_update_result(&json!({
+            "updated": true,
+            "session_id": 12,
+            "previous_title": "Old",
+            "title": "New",
+            "title_locked": true,
+        }));
+        assert_eq!(rendered["isError"], false);
+        assert!(rendered["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Updated session #12 title from \"Old\" to \"New\" (locked)."));
+
+        let rendered_err = render_session_title_update_result(&json!({
+            "updated": false,
+            "note": "No session matches id 12.",
+        }));
+        assert_eq!(rendered_err["isError"], true);
+        assert_eq!(
+            rendered_err["content"][0]["text"],
+            "No session matches id 12."
+        );
     }
 
     #[tokio::test]

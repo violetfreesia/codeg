@@ -1440,10 +1440,14 @@ mod tauri_app {
                             },
                         ),
                         std::sync::Arc::new(
-                            crate::commands::session_info::DbSessionInfoLookup::new(
+                            crate::commands::session_info::DbSessionInfoLookup::with_runtime(
                                 std::sync::Arc::new(db::AppDatabase {
                                     conn: db_conn.clone(),
                                 }),
+                                crate::web::event_bridge::EventEmitter::from_app(
+                                    app.handle(),
+                                ),
+                                app.state::<ChatChannelManager>().clone_ref(),
                             ),
                         ),
                         std::sync::Arc::new(crate::work_task::EngineWorkTaskTools),

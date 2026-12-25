@@ -149,6 +149,8 @@ const EXACT_TOOL_NAME_ALIASES: Record<string, string> = {
   // generic "task" tool and strand them on the generic tool shell. The suffix
   // rules in `normalizeToolName` cover the `mcp__<server>__…` forms.
   get_session_info: "get_session_info",
+  get_current_session: "get_current_session",
+  set_session_title: "set_session_title",
   task_progress: "task_progress",
   task_complete: "task_complete",
   create_automation: "create_automation",
@@ -716,6 +718,9 @@ function normalizeUncached(toolName: string): string {
   // codeg-mcp workbench companions — same host-prefix story as the delegation
   // tools above (`mcp__<server>__get_session_info`, `<server>/task_progress`, …).
   if (/[^a-z0-9]get_session_info$/.test(canonical)) return "get_session_info"
+  if (/[^a-z0-9]get_current_session$/.test(canonical))
+    return "get_current_session"
+  if (/[^a-z0-9]set_session_title$/.test(canonical)) return "set_session_title"
   if (/[^a-z0-9]task_progress$/.test(canonical)) return "task_progress"
   if (/[^a-z0-9]task_complete$/.test(canonical)) return "task_complete"
   if (/[^a-z0-9]create_automation$/.test(canonical)) return "create_automation"

@@ -4435,6 +4435,9 @@
       "codegMcpTool": {
         "getSessionInfo": "读取会话 {session}",
         "getSessionInfoNoId": "读取会话",
+        "getCurrentSession": "读取当前会话",
+        "setSessionTitle": "重命名会话为 {title}",
+        "setSessionTitleNoTitle": "重命名当前会话",
         "taskProgress": "进度：{message}",
         "taskProgressNoMessage": "上报任务进度",
         "taskComplete": "任务结束 · {verdict}",

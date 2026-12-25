@@ -13308,6 +13308,7 @@ fn codeg_submit_auto_allow_option(req: &RequestPermissionRequest, given: bool) -
 /// own).
 const CODEG_READ_ONLY_TOOLS: &[&str] = &[
     "get_session_info",
+    "get_current_session",
     "project_list",
     "item_list",
     "item_read",
@@ -39571,6 +39572,8 @@ mod tests {
             (AgentType::OpenCode, "codeg-mcp_item_list"),
             (AgentType::Antigravity, "codeg-mcp_bot_list"),
             (AgentType::Antigravity, "Run mcp_codeg-mcp_get_session_info"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_get_current_session"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__get_current_session"),
             (AgentType::Antigravity, "mcp_codeg-mcp_overview"),
         ] {
             assert_eq!(pick(agent, read, true).as_deref(), Some("allow-once"), "{read}");
@@ -39578,6 +39581,7 @@ mod tests {
         }
         for (agent, other) in [
             (AgentType::ClaudeCode, "mcp__codeg-mcp__bot_message"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__set_session_title"),
             (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch"),
             (AgentType::ClaudeCode, "mcp__codeg-mcp__item_update"),
             (AgentType::ClaudeCode, "mcp__codeg-mcp__pr_status"),

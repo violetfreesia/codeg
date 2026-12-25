@@ -90,6 +90,14 @@ impl codeg_lib::acp::session_info::SessionInfoAccess for NoSessionInfo {
     ) -> codeg_lib::acp::session_info::SessionInfo {
         codeg_lib::acp::session_info::SessionInfo::not_found(session_id)
     }
+
+    async fn update_title(
+        &self,
+        _session_id: i32,
+        _title: String,
+    ) -> codeg_lib::acp::session_info::SessionTitleUpdateOutcome {
+        codeg_lib::acp::session_info::SessionTitleUpdateOutcome::rejected("no session info")
+    }
 }
 
 /// Task-tool stub: the e2e delegation tests never exercise the task arms.

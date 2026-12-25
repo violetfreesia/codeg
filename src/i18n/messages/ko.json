@@ -4435,6 +4435,9 @@
       "codegMcpTool": {
         "getSessionInfo": "세션 {session} 읽는 중",
         "getSessionInfoNoId": "세션 읽는 중",
+        "getCurrentSession": "현재 세션 읽는 중",
+        "setSessionTitle": "세션 제목을 {title}(으)로 변경 중",
+        "setSessionTitleNoTitle": "현재 세션 제목 변경 중",
         "taskProgress": "진행: {message}",
         "taskProgressNoMessage": "작업 진행 상황 보고",
         "taskComplete": "작업 종료 · {verdict}",
