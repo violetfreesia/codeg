@@ -28,6 +28,14 @@ import {
   useCommandTerminalLinkStore,
 } from "@/stores/command-terminal-link-store"
 
+export interface TerminalTabRunMeta {
+  configId: number
+  folderId: number
+  name: string
+  kind: "shell" | "npm" | "compound"
+  parentCompoundId?: number
+}
+
 export interface TerminalTab {
   id: string
   folderId: number
@@ -37,6 +45,10 @@ export interface TerminalTab {
   initialCommand?: string
   /** The launcher command this tab was started for. Not the command itself. */
   commandId?: number
+  /** Run configuration environment. Kept in memory only; never persisted. */
+  env?: Record<string, string>
+  /** Present for tabs launched from the run configuration widget. */
+  run?: TerminalTabRunMeta
   restored?: boolean
 }
 
@@ -226,6 +238,17 @@ interface TerminalContextValue {
     command: string,
     commandId?: number
   ) => Promise<string | null>
+  createRunTerminal: (opts: {
+    title: string
+    command: string
+    configId: number
+    folderId: number
+    workingDir: string
+    env?: Record<string, string>
+    kind: "shell" | "npm" | "compound"
+    parentCompoundId?: number
+    open?: boolean
+  }) => Promise<string | null>
   closeTerminal: (id: string) => void
   closeOtherTerminals: (id: string) => void
   closeAllTerminals: () => void
@@ -505,6 +528,49 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [folderPath, currentFolderId, resolveTerminalShell]
   )
 
+  const createRunTerminal = useCallback(
+    async (opts: {
+      title: string
+      command: string
+      configId: number
+      folderId: number
+      workingDir: string
+      env?: Record<string, string>
+      kind: "shell" | "npm" | "compound"
+      parentCompoundId?: number
+      open?: boolean
+    }) => {
+      const workingDir = opts.workingDir || folderPath
+      if (!workingDir) return null
+      if (opts.open !== false) setIsOpen(true)
+      const id = randomUUID()
+      tabCounterRef.current += 1n
+      setTabs((prev) => [
+        ...prev,
+        {
+          id,
+          folderId: opts.folderId || currentFolderId,
+          title: opts.title,
+          workingDir,
+          shell: resolveTerminalShell(),
+          initialCommand: opts.command,
+          commandId: opts.configId,
+          env: opts.env,
+          run: {
+            configId: opts.configId,
+            folderId: opts.folderId || currentFolderId,
+            name: opts.title,
+            kind: opts.kind,
+            parentCompoundId: opts.parentCompoundId,
+          },
+        },
+      ])
+      setActiveTabId(id)
+      return id
+    },
+    [folderPath, currentFolderId, resolveTerminalShell]
+  )
+
   const createTerminalInDirectory = useCallback(
     async (workingDir: string, title?: string, shell?: string) => {
       if (!workingDir) return null
@@ -692,6 +758,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       createTerminal,
       createTerminalInDirectory,
       createTerminalWithCommand,
+      createRunTerminal,
       closeTerminal,
       closeOtherTerminals,
       closeAllTerminals,
@@ -712,6 +779,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       createTerminal,
       createTerminalInDirectory,
       createTerminalWithCommand,
+      createRunTerminal,
       closeTerminal,
       closeOtherTerminals,
       closeAllTerminals,

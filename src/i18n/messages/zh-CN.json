@@ -618,6 +618,14 @@
       "cycle_assistant": {
         "title": "循环切换助手",
         "description": "在助手页：按最近打开的顺序切换助手"
+      },
+      "run_configuration": {
+        "title": "运行配置",
+        "description": "运行或重新运行当前选中的运行配置"
+      },
+      "stop_run_configuration": {
+        "title": "停止运行配置",
+        "description": "停止当前选中的运行配置"
       }
     }
   },

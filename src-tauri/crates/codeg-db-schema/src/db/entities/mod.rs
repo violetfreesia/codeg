@@ -19,6 +19,7 @@ pub mod extension_storage;
 pub mod extension_timeline_items;
 pub mod folder;
 pub mod folder_command;
+pub mod run_config_settings;
 pub mod folder_group;
 pub mod folder_link;
 pub mod model_provider;

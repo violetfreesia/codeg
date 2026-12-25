@@ -618,6 +618,14 @@
       "cycle_assistant": {
         "title": "アシスタントを順に切り替え",
         "description": "アシスタントページで：最近開いたアシスタントの間で切り替える"
+      },
+      "run_configuration": {
+        "title": "実行構成",
+        "description": "選択中の実行構成を実行または再実行します"
+      },
+      "stop_run_configuration": {
+        "title": "実行構成を停止",
+        "description": "選択中の実行構成を停止します"
       }
     }
   },

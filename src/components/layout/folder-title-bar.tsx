@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils"
 import { MobileOpenTabsButton } from "./mobile-open-tabs-button"
 import { WindowControls } from "./window-controls"
 import { ExtensionWorkspaceActions } from "@/components/extensions/mounts/workspace-actions"
+import { RunWidget } from "@/features/run-configs"
 
 /**
  * Mobile-only workspace title bar (`h-10`, matching the desktop column strip).
@@ -142,6 +143,7 @@ export function FolderTitleBar() {
           overlay renders the same WorkbenchRouteStrip the desktop shell does),
           so there is no back arrow here. */}
       <div className="flex shrink-0 items-center gap-1 pr-2">
+        {isConversations ? <RunWidget compact /> : null}
         {/* Extension workspace actions (plan §8.5), in one menu; nothing
             while extensions are off. */}
         {isConversations && <ExtensionWorkspaceActions compact />}

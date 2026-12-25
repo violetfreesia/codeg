@@ -33,7 +33,6 @@ import {
 } from "@/components/extensions/nav-rows"
 import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
 import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
-import { CommandDropdown } from "@/components/layout/command-dropdown"
 import {
   QuickActionsDialogs,
   useQuickActions,
@@ -448,7 +447,6 @@ export function MobileSettingsScreen() {
                     <StatusBarExtensions compact />
                     <StatusBarUpdate />
                     <StatusBarTasks />
-                    <CommandDropdown />
                     <StatusBarMcp />
                     <StatusBarRemoteAccess />
                     <StatusBarAlerts />

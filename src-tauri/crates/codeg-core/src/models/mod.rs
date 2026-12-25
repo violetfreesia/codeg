@@ -17,6 +17,7 @@ pub mod personal_agent_roster;
 pub mod pet;
 pub mod quick_message;
 pub mod remote_workspace_connection;
+pub mod run_config;
 pub mod system;
 pub mod token_usage;
 pub mod work_task;
@@ -50,6 +51,10 @@ pub use message::{
     MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
 };
 pub use quick_message::QuickMessageInfo;
+pub use run_config::{
+    RunConfigBeforeLaunch, RunConfigCompound, RunConfigEnvVar, RunConfigInput,
+    RunConfigPackageScript, RunConfigPackageScripts, RunConfigurationInfo,
+};
 pub use remote_workspace_connection::{
     RemoteWorkspaceConnectionInfo, RemoteWorkspaceHeader, ToHeaderMap,
 };

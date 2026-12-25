@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
@@ -5,7 +6,7 @@ use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
-use crate::commands::terminal::prepare_credential_env;
+use crate::commands::terminal::{merge_extra_env, prepare_credential_env};
 use crate::terminal::manager::SpawnOptions;
 use crate::terminal::types::{TerminalInfo, TerminalSnapshot};
 
@@ -20,6 +21,8 @@ pub struct TerminalSpawnParams {
     pub shell: Option<String>,
     pub initial_command: Option<String>,
     pub terminal_id: Option<String>,
+    #[serde(default)]
+    pub env: Option<HashMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -67,7 +70,7 @@ pub async fn terminal_spawn(
         .filter(|id| !id.is_empty() && id.len() <= 256)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    let extra_env = prepare_credential_env(&state.data_dir);
+    let extra_env = merge_extra_env(prepare_credential_env(&state.data_dir), params.env);
 
     let id = manager
         .spawn_with_id(

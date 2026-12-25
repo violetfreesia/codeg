@@ -10,6 +10,7 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
+import { RunTabToolbar } from "@/features/run-configs"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -86,6 +87,11 @@ export function TerminalTabBar({
     }
     setEditingId(null)
   }
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
+  const showRunToolbar =
+    activeTab !== null &&
+    (activeTab.run !== undefined || activeTab.commandId !== undefined)
 
   return (
     <div
@@ -210,17 +216,20 @@ export function TerminalTabBar({
           </Tooltip>
         </TooltipProvider>
       )}
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-6 w-6 shrink-0 ml-auto"
-        onClick={toggle}
-        title={t("hideTerminal", {
-          shortcut: formatShortcutLabel(shortcuts.toggle_terminal, isMac),
-        })}
-      >
-        <Minus className="h-3 w-3" />
-      </Button>
+      <div className="ml-auto flex items-center gap-0.5">
+        {showRunToolbar && activeTab ? <RunTabToolbar tab={activeTab} /> : null}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6 shrink-0"
+          onClick={toggle}
+          title={t("hideTerminal", {
+            shortcut: formatShortcutLabel(shortcuts.toggle_terminal, isMac),
+          })}
+        >
+          <Minus className="h-3 w-3" />
+        </Button>
+      </div>
     </div>
   )
 }

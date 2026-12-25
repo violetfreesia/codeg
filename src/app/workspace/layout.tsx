@@ -19,6 +19,7 @@ import type { ImperativePanelGroupHandle } from "react-resizable-panels"
 import { FolderTitleBar } from "@/components/layout/folder-title-bar"
 import { Sidebar } from "@/components/layout/sidebar"
 import { StatusBar } from "@/components/layout/status-bar"
+import { useRunWidgetWidth } from "@/features/run-configs"
 import { useSidebarContext } from "@/contexts/sidebar-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
@@ -312,11 +313,10 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   // tabs never render underneath. The reserve scales with the app zoom so it
   // tracks the rem-sized overlay buttons (which grow with zoom).
   const leftReserve = leftChromeReserve(isMac && isDesktop(), zoomLevel)
-  const rightReserve = rightChromeReserve(
-    winLinuxControls,
-    zoomLevel,
-    extensionActionsWidth
-  )
+  const runWidgetWidth = useRunWidgetWidth()
+  const rightReserve =
+    rightChromeReserve(winLinuxControls, zoomLevel, extensionActionsWidth) +
+    runWidgetWidth
   // A corner needs reserving only while no side panel covers it, and that
   // width slides in and out with the panel's own toggle (ChromeReserve).
   const leftCornerWidth = sidebarOpen ? 0 : leftReserve

@@ -618,6 +618,14 @@
       "cycle_assistant": {
         "title": "Assistenten durchschalten",
         "description": "Auf der Assistentenseite: zwischen den zuletzt geöffneten Assistenten wechseln"
+      },
+      "run_configuration": {
+        "title": "Ausführungskonfiguration",
+        "description": "Die aktive Ausführungskonfiguration ausführen oder erneut ausführen"
+      },
+      "stop_run_configuration": {
+        "title": "Ausführungskonfiguration stoppen",
+        "description": "Die aktive Ausführungskonfiguration stoppen"
       }
     }
   },

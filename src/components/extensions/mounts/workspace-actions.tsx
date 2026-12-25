@@ -68,6 +68,7 @@ import type {
 import { isDesktop } from "@/lib/platform"
 import type { FolderDetail } from "@/lib/types"
 import { rightChromeReserve } from "@/lib/window-chrome"
+import { useRunWidgetWidth } from "@/features/run-configs"
 import { selectExtensionList } from "@/stores/extensions-store"
 
 /** The contract's cap per extension (`MAX_WORKSPACE_ACTIONS`), applied again
@@ -148,11 +149,11 @@ function useDesktopSlotBudget(): number {
   const aux = useOptionalAuxPanelContext()
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
+  const runWidgetWidth = useRunWidgetWidth()
   if (!aux?.isOpen) return DESKTOP_SLOTS
-  const base = rightChromeReserve(
-    isDesktop() && (isWindows || isLinux),
-    zoomLevel
-  )
+  const base =
+    rightChromeReserve(isDesktop() && (isWindows || isLinux), zoomLevel) +
+    runWidgetWidth
   const slot = (SLOT_WIDTH * zoomLevel) / 100
   return Math.max(
     0,
@@ -247,10 +248,12 @@ export function useExtensionWorkspaceActionsAuxOverhangFor(
   const extra = useExtensionWorkspaceActionsWidth()
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
+  const runWidgetWidth = useRunWidgetWidth()
   if (extra === 0 || auxDrawnWidth == null) return 0
   const winLinux = isDesktop() && (isWindows || isLinux)
-  const floor = Math.max(auxDrawnWidth, rightChromeReserve(winLinux, zoomLevel))
-  return Math.max(0, rightChromeReserve(winLinux, zoomLevel, extra) - floor)
+  const base = rightChromeReserve(winLinux, zoomLevel) + runWidgetWidth
+  const floor = Math.max(auxDrawnWidth, base)
+  return Math.max(0, base + extra - floor)
 }
 
 const AuxOverhangContext = createContext(0)

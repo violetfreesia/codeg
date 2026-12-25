@@ -110,6 +110,7 @@ pub mod pet;
 pub mod project_boot;
 pub mod question;
 pub mod quick_messages;
+pub mod run_configs;
 /// Relay access: relays, pairing, paired devices (both runtimes; every
 /// command is refused to a caller that itself came in through a relay).
 pub mod relay;

@@ -618,6 +618,14 @@
       "cycle_assistant": {
         "title": "Alternar assistentes",
         "description": "Na página de assistentes: alternar entre os assistentes abertos mais recentemente"
+      },
+      "run_configuration": {
+        "title": "Configuração de execução",
+        "description": "Executar ou executar novamente a configuração ativa"
+      },
+      "stop_run_configuration": {
+        "title": "Parar configuração de execução",
+        "description": "Parar a configuração de execução ativa"
       }
     }
   },

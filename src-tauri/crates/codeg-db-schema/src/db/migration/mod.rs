@@ -76,6 +76,7 @@ mod m20261217_000001_direct_device;
 mod m20261218_000001_conversation_read_state;
 mod m20261220_000001_device_group;
 mod m20261221_000001_native_push;
+mod m20261224_000001_run_config_settings;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -168,6 +169,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261218_000001_conversation_read_state::Migration),
             Box::new(m20261220_000001_device_group::Migration),
             Box::new(m20261221_000001_native_push::Migration),
+            Box::new(m20261224_000001_run_config_settings::Migration),
         ]
     }
 }
@@ -285,6 +287,7 @@ mod tests {
             "m20261218_000001_conversation_read_state",
             "m20261220_000001_device_group",
             "m20261221_000001_native_push",
+            "m20261224_000001_run_config_settings",
         ];
         assert_eq!(names, released);
     }

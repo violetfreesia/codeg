@@ -62,13 +62,34 @@ pub fn prepare_credential_env(
     Some(env)
 }
 
+/// Merge a run configuration's environment variables over the terminal's
+/// built-in credential env. User values win on conflict.
+pub fn merge_extra_env(
+    base: Option<HashMap<String, String>>,
+    extra: Option<HashMap<String, String>>,
+) -> Option<HashMap<String, String>> {
+    match (base, extra) {
+        (None, None) => None,
+        (Some(base), None) => Some(base),
+        (None, Some(extra)) => Some(extra),
+        (Some(mut base), Some(extra)) => {
+            for (key, value) in extra {
+                base.insert(key, value);
+            }
+            Some(base)
+        }
+    }
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn terminal_spawn(
     working_dir: String,
     shell: Option<String>,
     initial_command: Option<String>,
     terminal_id: Option<String>,
+    env: Option<HashMap<String, String>>,
     manager: State<'_, TerminalManager>,
     app_handle: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -88,7 +109,7 @@ pub async fn terminal_spawn(
     // empty / nonexistent DB at the Tauri default path.
     let effective_data_dir = crate::paths::resolve_effective_data_dir(&app_data_dir);
 
-    let extra_env = prepare_credential_env(&effective_data_dir);
+    let extra_env = merge_extra_env(prepare_credential_env(&effective_data_dir), env);
 
     manager.spawn_with_id(
         SpawnOptions {
@@ -163,4 +184,29 @@ pub fn terminal_list(
 ) -> Result<Vec<TerminalInfo>, TerminalError> {
     let emitter = EventEmitter::from_app(&app_handle);
     Ok(manager.list_with_exit_check(Some(&emitter)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_extra_env;
+    use std::collections::HashMap;
+
+    fn map(items: &[(&str, &str)]) -> HashMap<String, String> {
+        items
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn merge_extra_env_lets_run_config_values_win() {
+        let base = map(&[("A", "base"), ("B", "base")]);
+        let extra = map(&[("B", "run"), ("C", "run")]);
+        let merged = merge_extra_env(Some(base), Some(extra)).unwrap();
+        assert_eq!(merged.get("A").map(String::as_str), Some("base"));
+        assert_eq!(merged.get("B").map(String::as_str), Some("run"));
+        assert_eq!(merged.get("C").map(String::as_str), Some("run"));
+        assert_eq!(merge_extra_env(None, None), None);
+        assert_eq!(merge_extra_env(None, Some(map(&[("X", "1")]))).unwrap().len(), 1);
+    }
 }

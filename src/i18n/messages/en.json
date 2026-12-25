@@ -618,6 +618,14 @@
       "cycle_assistant": {
         "title": "Cycle Assistants",
         "description": "On the assistants page: switch between the assistants opened most recently"
+      },
+      "run_configuration": {
+        "title": "Run configuration",
+        "description": "Run or rerun the active run configuration"
+      },
+      "stop_run_configuration": {
+        "title": "Stop run configuration",
+        "description": "Stop the active run configuration"
       }
     }
   },

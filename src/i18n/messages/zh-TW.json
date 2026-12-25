@@ -618,6 +618,14 @@
       "cycle_assistant": {
         "title": "循環切換助手",
         "description": "在助手頁：依最近開啟的順序切換助手"
+      },
+      "run_configuration": {
+        "title": "執行設定",
+        "description": "執行或重新執行目前選取的執行設定"
+      },
+      "stop_run_configuration": {
+        "title": "停止執行設定",
+        "description": "停止目前選取的執行設定"
       }
     }
   },

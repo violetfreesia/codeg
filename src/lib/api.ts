@@ -6718,13 +6718,15 @@ export async function terminalSpawn(
   workingDir: string,
   shell?: string,
   initialCommand?: string,
-  terminalId?: string
+  terminalId?: string,
+  env?: Record<string, string>
 ): Promise<string> {
   return getTransport().call("terminal_spawn", {
     workingDir,
     shell: shell ?? null,
     initialCommand: initialCommand ?? null,
     terminalId: terminalId ?? null,
+    env: env ?? null,
   })
 }
 

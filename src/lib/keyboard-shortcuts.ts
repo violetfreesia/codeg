@@ -2,6 +2,8 @@ export type ShortcutActionId =
   | "toggle_search"
   | "toggle_sidebar"
   | "toggle_terminal"
+  | "run_configuration"
+  | "stop_run_configuration"
   | "new_terminal_tab"
   | "close_current_terminal_tab"
   | "toggle_aux_panel"
@@ -55,6 +57,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: "toggle_terminal",
+  },
+  {
+    id: "run_configuration",
+  },
+  {
+    id: "stop_run_configuration",
   },
   {
     id: "new_terminal_tab",
@@ -209,6 +217,8 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   toggle_search: "mod+k",
   toggle_sidebar: "mod+b",
   toggle_terminal: "mod+j",
+  run_configuration: "mod+shift+r",
+  stop_run_configuration: "mod+shift+x",
   new_terminal_tab: "mod+t",
   close_current_terminal_tab: "mod+w",
   toggle_aux_panel: "mod+e",
