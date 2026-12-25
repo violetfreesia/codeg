@@ -953,6 +953,7 @@ mod group_22 {
         crate::commands::notification::send_notification,
         crate::commands::notification::notification_identity,
         crate::commands::notification::open_system_notification_settings,
+        crate::commands::notification::play_notification_sound,
         crate::commands::file_io::save_binary_file,
         crate::commands::file_io::save_text_file,
         crate::commands::file_io::save_pasted_attachment,

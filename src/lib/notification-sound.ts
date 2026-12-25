@@ -14,6 +14,7 @@
  */
 
 import type { EventEnvelope } from "./types"
+import { getShellTransport, isDesktop } from "./transport"
 import {
   getNotificationSoundPrefs,
   resetNotificationSoundPrefsCacheForTests,
@@ -101,6 +102,12 @@ type AudioContextCtor = new () => AudioContext
 let context: AudioContext | null = null
 /** Detach handle while gesture listeners are armed; null when they are not. */
 let unlockDetach: (() => void) | null = null
+/**
+ * Latched once the desktop shell reports it has no native sound backend (e.g.
+ * platforms other than macOS), so later calls go straight to Web Audio instead
+ * of round-tripping an IPC that will always reject.
+ */
+let nativePlaybackUnsupported = false
 
 function audioContextCtor(): AudioContextCtor | null {
   if (typeof window === "undefined") return null
@@ -180,13 +187,19 @@ function armUnlockOnGesture(): void {
     )
   }
 
-  const types = ["pointerdown", "keydown", "touchstart"] as const
+  const types = [
+    "pointerdown",
+    "mousedown",
+    "click",
+    "keydown",
+    "touchstart",
+  ] as const
   for (const type of types) {
-    window.addEventListener(type, onGesture, { passive: true })
+    window.addEventListener(type, onGesture, { capture: true, passive: true })
   }
   unlockDetach = () => {
     for (const type of types) {
-      window.removeEventListener(type, onGesture)
+      window.removeEventListener(type, onGesture, { capture: true })
     }
   }
 }
@@ -221,16 +234,46 @@ interface PreparedTone {
   level: number
 }
 
-/** Resolve a tone request to everything needed to schedule it, or null. */
-function prepareTone(tone: SoundToneId, volume: number): PreparedTone | null {
+function resolveToneRequest(
+  tone: SoundToneId,
+  volume: number
+): {
+  tone: Exclude<SoundToneId, "none">
+  steps: ToneStep[]
+  level: number
+} | null {
   if (tone === "none") return null
   const steps = TONE_STEPS[tone]
   if (!steps) return null
   const level = Math.min(1, Math.max(0, volume))
   if (level <= 0) return null
+  return { tone, steps, level }
+}
+
+/** Resolve a tone request to everything needed to schedule it, or null. */
+function prepareTone(tone: SoundToneId, volume: number): PreparedTone | null {
+  const req = resolveToneRequest(tone, volume)
+  if (!req) return null
   const ctx = getAudioContext()
   if (!ctx) return null
-  return { ctx, steps, level }
+  return { ctx, steps: req.steps, level: req.level }
+}
+
+function canUseNativePlayback(): boolean {
+  return isDesktop() && !nativePlaybackUnsupported
+}
+
+function playNativeTone(
+  tone: Exclude<SoundToneId, "none">,
+  volume: number
+): Promise<void> {
+  // Always use the local shell transport — in a remote-desktop window the
+  // audible cue belongs to the computer in front of the user, not the remote
+  // server.
+  return getShellTransport().call<void>("play_notification_sound", {
+    tone,
+    volume,
+  })
 }
 
 /**
@@ -302,15 +345,7 @@ function scheduleTone({ ctx, steps, level }: PreparedTone): boolean {
   }
 }
 
-/**
- * Play a tone from a user gesture — the Settings preview buttons.
- *
- * Unlike an event cue this may wait on `resume()`: the click that got us here
- * is what allows output to open, so the promise lands within a frame or two.
- * Returns false only when there is nothing to play (no Web Audio, `none`, or
- * zero volume).
- */
-export function previewTone(tone: SoundToneId, volume: number): boolean {
+function previewToneWebAudio(tone: SoundToneId, volume: number): boolean {
   const prepared = prepareTone(tone, volume)
   if (!prepared) return false
   if (prepared.ctx.state === "running") return scheduleTone(prepared)
@@ -325,6 +360,26 @@ export function previewTone(tone: SoundToneId, volume: number): boolean {
     () => {}
   )
   return true
+}
+
+/**
+ * Play a tone from a user gesture — the Settings preview buttons.
+ *
+ * On desktop this routes through the same native audio command used for live
+ * events so the preview matches what the user hears in the background; if the
+ * platform has no native backend it falls back to Web Audio.
+ */
+export function previewTone(tone: SoundToneId, volume: number): boolean {
+  const req = resolveToneRequest(tone, volume)
+  if (!req) return false
+  if (canUseNativePlayback()) {
+    void playNativeTone(req.tone, req.level).catch(() => {
+      nativePlaybackUnsupported = true
+      previewToneWebAudio(req.tone, req.level)
+    })
+    return true
+  }
+  return previewToneWebAudio(req.tone, req.level)
 }
 
 // ── Event → cue ──
@@ -401,6 +456,25 @@ export function playEventSound(envelope: EventEnvelope): boolean {
   if (last !== undefined && now - last < PER_EVENT_COOLDOWN_MS) return false
   if (now - lastAnyPlayedAt < GLOBAL_MIN_GAP_MS) return false
 
+  const req = resolveToneRequest(tone, settings.volume)
+  if (!req) return false
+
+  if (canUseNativePlayback()) {
+    lastPlayedAt.set(eventId, now)
+    lastAnyPlayedAt = now
+    void playNativeTone(req.tone, req.level).catch(() => {
+      nativePlaybackUnsupported = true
+      const fallback = prepareTone(req.tone, req.level)
+      if (!fallback) return
+      if (fallback.ctx.state === "running") {
+        scheduleTone(fallback)
+      } else {
+        armUnlockOnGesture()
+      }
+    })
+    return true
+  }
+
   const prepared = prepareTone(tone, settings.volume)
   if (!prepared) return false
 
@@ -426,6 +500,7 @@ export function resetNotificationSoundStateForTests(): void {
   lastPlayedAt.clear()
   lastAnyPlayedAt = 0
   suppressDepth = 0
+  nativePlaybackUnsupported = false
   disarmUnlock()
   scheduledNotes.clear()
   context = null

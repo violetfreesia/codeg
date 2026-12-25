@@ -416,9 +416,346 @@ pub async fn open_system_notification_settings(app: AppHandle) -> Result<(), App
     )
 }
 
+// ── Native notification sound playback ──
+//
+// Desktop webviews (especially macOS WKWebView) suspend or interrupt Web Audio
+// `AudioContext` whenever the window loses focus, moves Spaces, or stays idle,
+// which causes event cues to be dropped right when the user needs them most.
+// Synthesizing the same built-in tones to a short PCM WAV and playing via the
+// OS audio path bypasses WebKit's autoplay and background-audio policies
+// completely while keeping the exact per-event tone and volume preferences.
+
+#[cfg(feature = "tauri-runtime")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaveKind {
+    Sine,
+    Triangle,
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[derive(Debug, Clone, Copy)]
+struct ToneStep {
+    freq_hz: f32,
+    at_secs: f32,
+    duration_secs: f32,
+    wave: WaveKind,
+    level: f32,
+}
+
+#[cfg(feature = "tauri-runtime")]
+const TONE_SAMPLE_RATE: u32 = 44_100;
+
+/// Mirror of `TONE_STEPS` in `src/lib/notification-sound.ts`.
+#[cfg(feature = "tauri-runtime")]
+fn tone_steps(tone: &str) -> Option<&'static [ToneStep]> {
+    const CHIME: &[ToneStep] = &[
+        ToneStep {
+            freq_hz: 880.0,
+            at_secs: 0.0,
+            duration_secs: 0.16,
+            wave: WaveKind::Sine,
+            level: 1.0,
+        },
+        ToneStep {
+            freq_hz: 1318.5,
+            at_secs: 0.10,
+            duration_secs: 0.30,
+            wave: WaveKind::Sine,
+            level: 0.9,
+        },
+    ];
+    const DING: &[ToneStep] = &[
+        ToneStep {
+            freq_hz: 1046.5,
+            at_secs: 0.0,
+            duration_secs: 0.42,
+            wave: WaveKind::Sine,
+            level: 1.0,
+        },
+        ToneStep {
+            freq_hz: 2093.0,
+            at_secs: 0.0,
+            duration_secs: 0.22,
+            wave: WaveKind::Sine,
+            level: 0.22,
+        },
+    ];
+    const BLIP: &[ToneStep] = &[ToneStep {
+        freq_hz: 784.0,
+        at_secs: 0.0,
+        duration_secs: 0.10,
+        wave: WaveKind::Triangle,
+        level: 0.9,
+    }];
+    const POP: &[ToneStep] = &[ToneStep {
+        freq_hz: 660.0,
+        at_secs: 0.0,
+        duration_secs: 0.07,
+        wave: WaveKind::Sine,
+        level: 0.9,
+    }];
+    const ALERT: &[ToneStep] = &[
+        ToneStep {
+            freq_hz: 988.0,
+            at_secs: 0.0,
+            duration_secs: 0.09,
+            wave: WaveKind::Triangle,
+            level: 0.75,
+        },
+        ToneStep {
+            freq_hz: 988.0,
+            at_secs: 0.14,
+            duration_secs: 0.09,
+            wave: WaveKind::Triangle,
+            level: 0.75,
+        },
+        ToneStep {
+            freq_hz: 988.0,
+            at_secs: 0.28,
+            duration_secs: 0.14,
+            wave: WaveKind::Triangle,
+            level: 0.75,
+        },
+    ];
+    const DESCEND: &[ToneStep] = &[
+        ToneStep {
+            freq_hz: 587.3,
+            at_secs: 0.0,
+            duration_secs: 0.16,
+            wave: WaveKind::Sine,
+            level: 1.0,
+        },
+        ToneStep {
+            freq_hz: 392.0,
+            at_secs: 0.12,
+            duration_secs: 0.34,
+            wave: WaveKind::Sine,
+            level: 0.9,
+        },
+    ];
+
+    match tone {
+        "chime" => Some(CHIME),
+        "ding" => Some(DING),
+        "blip" => Some(BLIP),
+        "pop" => Some(POP),
+        "alert" => Some(ALERT),
+        "descend" => Some(DESCEND),
+        _ => None,
+    }
+}
+
+/// Synthesize a unit-volume (`volume = 1.0`) 16-bit mono PCM WAV matching the
+/// Web Audio oscillator envelopes in `notification-sound.ts`.
+#[cfg(feature = "tauri-runtime")]
+fn synthesize_tone_wav(steps: &[ToneStep]) -> Vec<u8> {
+    let total_secs = steps
+        .iter()
+        .map(|s| s.at_secs + s.duration_secs)
+        .fold(0.0_f32, f32::max)
+        + 0.02;
+    let total_samples = ((total_secs * TONE_SAMPLE_RATE as f32).ceil() as usize).max(1);
+    let mut mix = vec![0.0_f32; total_samples];
+
+    const ATTACK_SECS: f32 = 0.008;
+    const FLOOR_GAIN: f32 = 0.0001;
+
+    for step in steps {
+        let start_idx = (step.at_secs * TONE_SAMPLE_RATE as f32).round() as usize;
+        let len_samples = (step.duration_secs * TONE_SAMPLE_RATE as f32).ceil() as usize;
+        let peak = (step.level * 0.3).max(FLOOR_GAIN);
+        let decay_secs = (step.duration_secs - ATTACK_SECS).max(0.001);
+        let ratio = FLOOR_GAIN / peak;
+
+        for i in 0..len_samples {
+            let idx = start_idx + i;
+            if idx >= total_samples {
+                break;
+            }
+            let t = i as f32 / TONE_SAMPLE_RATE as f32;
+            let env = if t < ATTACK_SECS {
+                FLOOR_GAIN + (peak - FLOOR_GAIN) * (t / ATTACK_SECS)
+            } else {
+                let u = ((t - ATTACK_SECS) / decay_secs).clamp(0.0, 1.0);
+                peak * ratio.powf(u)
+            };
+            let phase = (t * step.freq_hz).fract();
+            let sample = match step.wave {
+                WaveKind::Sine => (std::f32::consts::TAU * phase).sin(),
+                WaveKind::Triangle => {
+                    let shifted = (phase + 0.25).fract();
+                    1.0 - 4.0 * (shifted - 0.5).abs()
+                }
+            };
+            mix[idx] += sample * env;
+        }
+    }
+
+    let data_bytes = (total_samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&TONE_SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(TONE_SAMPLE_RATE * 2).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2_u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for s in mix {
+        let clamped = s.clamp(-1.0, 1.0);
+        let pcm = (clamped * i16::MAX as f32).round() as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+/// Ensure the synthesized WAV for `tone` exists on disk and return its path.
+/// Uses an atomic write-and-rename so concurrent calls never observe a partial
+/// file, and re-creates the file if the OS cleaned `/tmp`.
+#[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
+fn ensure_tone_wav_file(tone: &str, steps: &[ToneStep]) -> Result<std::path::PathBuf, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let dir = std::env::temp_dir().join("codeg-notification-sounds-v1");
+    let path = dir.join(format!("{tone}.wav"));
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.is_file() && meta.len() > 44 {
+            return Ok(path);
+        }
+    }
+
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let bytes = synthesize_tone_wav(steps);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!("{tone}.{}.{seq}.tmp", std::process::id()));
+    std::fs::write(&tmp_path, bytes).map_err(|err| err.to_string())?;
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        // Another concurrent caller may have just won the rename.
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 44) {
+            return Ok(path);
+        }
+        return Err(err.to_string());
+    }
+    Ok(path)
+}
+
+/// Play one of the built-in notification tones via the host OS audio layer.
+///
+/// Used by the desktop frontend (`notification-sound.ts`) so audible cues
+/// remain reliable even when the webview's `AudioContext` is suspended or
+/// interrupted in the background. Platforms without a native backend return
+/// `DependencyMissing` so the caller can fall back to Web Audio cleanly.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn play_notification_sound(tone: String, volume: f32) -> Result<(), AppCommandError> {
+    if tone == "none" {
+        return Ok(());
+    }
+    let Some(steps) = tone_steps(&tone) else {
+        return Err(AppCommandError::new(
+            AppErrorCode::InvalidInput,
+            format!("Unknown notification sound tone: {tone}"),
+        ));
+    };
+    let clamped = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if clamped <= 0.0 {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Stdio;
+
+        let wav_path = tokio::task::spawn_blocking(move || ensure_tone_wav_file(&tone, steps))
+            .await
+            .map_err(|err| {
+                AppCommandError::new(
+                    AppErrorCode::ExternalCommandFailed,
+                    "Failed to prepare notification sound",
+                )
+                .with_detail(err.to_string())
+            })?
+            .map_err(|detail| {
+                AppCommandError::new(
+                    AppErrorCode::ExternalCommandFailed,
+                    "Failed to prepare notification sound",
+                )
+                .with_detail(detail)
+            })?;
+
+        let mut child = crate::process::tokio_command("/usr/bin/afplay")
+            .arg("-v")
+            .arg(format!("{clamped:.3}"))
+            .arg(&wav_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| {
+                AppCommandError::new(
+                    AppErrorCode::ExternalCommandFailed,
+                    "Failed to play notification sound",
+                )
+                .with_detail(err.to_string())
+            })?;
+
+        // Reap the child in the background so IPC returns immediately without
+        // blocking the event handler or leaving zombie processes behind.
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = steps;
+        Err(AppCommandError::new(
+            AppErrorCode::DependencyMissing,
+            "Native notification sound playback is not supported on this platform",
+        ))
+    }
+}
+
 #[cfg(all(test, feature = "tauri-runtime"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_built_in_tone_synthesizes_a_valid_pcm_wav() {
+        for tone in ["chime", "ding", "blip", "pop", "alert", "descend"] {
+            let steps = tone_steps(tone).expect("built-in tone should exist");
+            let wav = synthesize_tone_wav(steps);
+            assert!(wav.len() > 44, "{tone} wav should have PCM payload");
+            assert_eq!(&wav[0..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            assert_eq!(&wav[12..16], b"fmt ");
+            assert_eq!(&wav[36..40], b"data");
+            let data_len = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+            assert_eq!(data_len, wav.len() - 44);
+            // Non-silent audio payload.
+            let max_amp = wav[44..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            assert!(max_amp > 1000, "{tone} wav should be audible (max={max_amp})");
+        }
+        assert!(tone_steps("none").is_none());
+        assert!(tone_steps("unknown").is_none());
+    }
 
     #[test]
     fn every_candidate_has_a_program_to_run() {
