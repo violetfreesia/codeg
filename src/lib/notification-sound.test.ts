@@ -1,5 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+const shellCallMock = vi.fn<
+  (command: string, args?: Record<string, unknown>) => Promise<unknown>
+>(() => Promise.resolve())
+let desktopMode = false
+
+vi.mock("./transport", () => ({
+  isDesktop: () => desktopMode,
+  getShellTransport: () => ({
+    call: shellCallMock,
+  }),
+}))
+
 import type { EventEnvelope } from "./types"
 import {
   playEventSound,
@@ -220,11 +232,15 @@ describe("playEventSound", () => {
     stateListeners = []
     audioState = "running"
     resumeRejects = false
+    desktopMode = false
+    shellCallMock.mockReset()
+    shellCallMock.mockResolvedValue(undefined)
     installAudioStub()
     resetNotificationSoundStateForTests()
   })
 
   afterEach(() => {
+    desktopMode = false
     vi.useRealTimers()
     resetNotificationSoundStateForTests()
   })
@@ -437,5 +453,69 @@ describe("playEventSound", () => {
     })
     vi.advanceTimersByTime(5000)
     expect(playEventSound(TURN_COMPLETE)).toBe(false)
+  })
+
+  it("unlocks audio in capture phase even if a child stops propagation", async () => {
+    audioState = "suspended"
+    configure({})
+    const teardown = primeNotificationSoundOutput()
+
+    const child = document.createElement("button")
+    child.addEventListener("pointerdown", (event) => event.stopPropagation())
+    document.body.appendChild(child)
+    child.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    child.remove()
+
+    expect(audioState).toBe("running")
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    teardown()
+  })
+
+  describe("desktop native playback", () => {
+    beforeEach(() => {
+      desktopMode = true
+    })
+
+    it("plays via the desktop shell command even while Web Audio is suspended", () => {
+      audioState = "suspended"
+      configure({ volume: 0.8 })
+
+      expect(playEventSound(TURN_COMPLETE)).toBe(true)
+      expect(shellCallMock).toHaveBeenCalledWith("play_notification_sound", {
+        tone: "chime",
+        volume: 0.8,
+      })
+      expect(contextsCreated).toBe(0)
+      expect(startedOscillators).toBe(0)
+    })
+
+    it("routes previewTone through the desktop shell command", () => {
+      audioState = "suspended"
+
+      expect(previewTone("alert", 0.75)).toBe(true)
+      expect(shellCallMock).toHaveBeenCalledWith("play_notification_sound", {
+        tone: "alert",
+        volume: 0.75,
+      })
+      expect(contextsCreated).toBe(0)
+    })
+
+    it("falls back to Web Audio and latches when native playback is unsupported", async () => {
+      shellCallMock.mockRejectedValueOnce(new Error("unsupported"))
+      configure({})
+
+      expect(playEventSound(TURN_COMPLETE)).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(startedOscillators).toBeGreaterThan(0)
+
+      // Next event past cooldown goes straight to Web Audio without another IPC.
+      vi.advanceTimersByTime(2000)
+      shellCallMock.mockClear()
+      startedOscillators = 0
+      expect(playEventSound(TURN_COMPLETE)).toBe(true)
+      expect(shellCallMock).not.toHaveBeenCalled()
+      expect(startedOscillators).toBeGreaterThan(0)
+    })
   })
 })
