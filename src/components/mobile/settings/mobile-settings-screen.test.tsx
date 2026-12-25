@@ -286,7 +286,7 @@ describe("MobileSettingsScreen", () => {
     const services = screen.getByTestId("mcp").parentElement!
     expect(stats).not.toBe(services)
     expect(stats.childElementCount).toBe(1)
-    for (const id of ["commands", "remote-access", "alerts"])
+    for (const id of ["remote-access", "alerts"])
       expect(services.contains(screen.getByTestId(id))).toBe(true)
   })
 

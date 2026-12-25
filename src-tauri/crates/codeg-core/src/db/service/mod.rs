@@ -40,6 +40,7 @@ pub mod push_service;
 pub mod quick_message_service;
 pub mod relay_service;
 pub mod remote_workspace_connection_service;
+pub mod run_config_service;
 pub mod sender_context_service;
 pub mod sent_prompt_service;
 pub mod srn_web_service;

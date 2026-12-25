@@ -103,6 +103,7 @@ interface TerminalViewProps {
    */
   lookUpDefaultShell?: boolean
   initialCommand?: string
+  env?: Record<string, string>
   isActive: boolean
   isVisible: boolean
   /**
@@ -142,6 +143,7 @@ export function TerminalView({
   shell,
   lookUpDefaultShell = false,
   initialCommand,
+  env,
   isActive,
   isVisible,
   keybarVisible = false,
@@ -165,6 +167,7 @@ export function TerminalView({
   } | null>(null)
   const isActiveRef = useRef(isActive)
   const isVisibleRef = useRef(isVisible)
+  const envRef = useRef(env)
   const onProcessExitedRef = useRef(onProcessExited)
   const onSpawnedRef = useRef(onSpawned)
   const onProcessRestoredRef = useRef(onProcessRestored)
@@ -178,6 +181,19 @@ export function TerminalView({
   // system browser, ⌘/Ctrl inverts). xterm's default handler is a bare
   // `window.open`, which the desktop webview turns into a dead click.
   const openUrlTarget = useOpenUrlTarget()
+
+  useEffect(() => {
+    const onScrollEnd = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | { terminalId?: string }
+        | undefined
+      if (detail?.terminalId && detail.terminalId !== terminalId) return
+      termRef.current?.scrollToBottom()
+    }
+    window.addEventListener("codeg:terminal-scroll-end", onScrollEnd)
+    return () =>
+      window.removeEventListener("codeg:terminal-scroll-end", onScrollEnd)
+  }, [terminalId])
   const openUrlTargetRef = useRef(openUrlTarget)
   // A link click held for the action menu (optional, off by default): the
   // user picks the destination instead of the per-source preference.
@@ -333,10 +349,11 @@ export function TerminalView({
   }, [isActive, isVisible])
 
   useEffect(() => {
+    envRef.current = env
     onProcessExitedRef.current = onProcessExited
     onSpawnedRef.current = onSpawned
     onProcessRestoredRef.current = onProcessRestored
-  }, [onProcessExited, onSpawned, onProcessRestored])
+  }, [env, onProcessExited, onSpawned, onProcessRestored])
 
   useEffect(() => {
     spawnOnMissingRef.current = spawnOnMissingProp
@@ -802,7 +819,8 @@ export function TerminalView({
             workingDir,
             launchShell,
             initialCommand,
-            terminalId
+            terminalId,
+            envRef.current
           )
           // Reported before anything that bails out on unmount: the tab
           // outlives this view (a drawer swiped shut mid-spawn), and whichever

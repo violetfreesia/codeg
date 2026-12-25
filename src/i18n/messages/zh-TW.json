@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "在會話中尋找",
         "description": "在目前會話的訊息中尋找，逐則跳轉"
+      },
+      "run_configuration": {
+        "title": "執行設定",
+        "description": "執行或重新執行目前選取的執行設定"
+      },
+      "stop_run_configuration": {
+        "title": "停止執行設定",
+        "description": "停止目前選取的執行設定"
       }
     }
   },

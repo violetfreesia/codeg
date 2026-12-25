@@ -8,7 +8,6 @@ import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
 import { StatusBarComputer } from "@/components/layout/status-bar-computer"
 import { StatusBarUpdate } from "@/components/layout/status-bar-update"
 import { StatusBarRemoteAccess } from "@/components/layout/status-bar-remote-access"
-import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
 import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
 import {
@@ -47,7 +46,6 @@ export function StatusBar() {
           <StatusBarExtensions compact />
           <StatusBarUpdate autoOpen />
           <StatusBarAgentUpdates />
-          <CommandDropdown />
           {/* Narrow is a viewport width, not a browser: a desktop window
               shrunk below the breakpoint must still say whether remote
               access is up. Renders nothing where remote access is not this
@@ -112,7 +110,6 @@ export function StatusBar() {
         <StatusBarTasks />
         {/* Command launcher (moved from the aux "session details" tab), taking
             the slot the old static branch label (StatusBarSessionInfo) held. */}
-        <CommandDropdown />
         {/* Computer use: which windows agents may see right now. Renders
             nothing unless the desktop runtime has it switched on. */}
         <StatusBarComputer />

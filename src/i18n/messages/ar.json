@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "البحث في المحادثة",
         "description": "يبحث في رسائل المحادثة الحالية وينتقل بين النتائج"
+      },
+      "run_configuration": {
+        "title": "تكوين التشغيل",
+        "description": "تشغيل تكوين التشغيل النشط أو إعادة تشغيله"
+      },
+      "stop_run_configuration": {
+        "title": "إيقاف تكوين التشغيل",
+        "description": "إيقاف تكوين التشغيل النشط"
       }
     }
   },

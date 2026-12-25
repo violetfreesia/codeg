@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "Rechercher dans la conversation",
         "description": "Recherche dans les messages de la conversation active et passe de l’un à l’autre"
+      },
+      "run_configuration": {
+        "title": "Configuration d'exécution",
+        "description": "Exécuter ou réexécuter la configuration active"
+      },
+      "stop_run_configuration": {
+        "title": "Arrêter la configuration d'exécution",
+        "description": "Arrêter la configuration d'exécution active"
       }
     }
   },

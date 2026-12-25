@@ -135,6 +135,7 @@ import { ChromeReserve } from "@/components/layout/chrome-reserve"
 import { IslandSeam } from "@/components/layout/island-seam"
 import { WelcomeStage } from "@/components/welcome-stage"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
+import { useRunWidgetWidth } from "@/features/run-configs"
 import {
   useExtensionWorkspaceActionsAuxOverhang,
   useExtensionWorkspaceActionsWidth,
@@ -3741,6 +3742,7 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
   const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
   // What of them reaches past an open aux panel's left edge.
   const extensionAuxOverhang = useExtensionWorkspaceActionsAuxOverhang()
+  const runWidgetWidth = useRunWidgetWidth()
   if (isMobile) return null
   const holdsRight = mode === "conversation" || conversationMaximized
   if (side === "right" && !holdsRight) return null
@@ -3755,7 +3757,7 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
             isDesktop() && (isWindows || isLinux),
             zoomLevel,
             extensionActionsWidth
-          )
+          ) + runWidgetWidth
   return <ChromeReserve width={width} />
 }
 

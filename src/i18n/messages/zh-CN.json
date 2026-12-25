@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "在会话中查找",
         "description": "在当前会话的消息里查找，逐条跳转"
+      },
+      "run_configuration": {
+        "title": "运行配置",
+        "description": "运行或重新运行当前选中的运行配置"
+      },
+      "stop_run_configuration": {
+        "title": "停止运行配置",
+        "description": "停止当前选中的运行配置"
       }
     }
   },
