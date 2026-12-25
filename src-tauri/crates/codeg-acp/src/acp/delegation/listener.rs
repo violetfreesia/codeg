@@ -33,11 +33,11 @@ use crate::acp::delegation::transport::{
     BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest,
     BrokerCancelRequest, BrokerCancelTaskRequest, BrokerComputerActRequest,
     BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerLaunchRequest,
-    BrokerComputerSnapshotRequest,
-    BrokerComputerVerifyRequest, BrokerComputerWindowsRequest, BrokerCommitFeedbackRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage, BrokerRequest,
-    BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
-    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest,
+    BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
+    BrokerCommitFeedbackRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
+    BrokerCurrentSessionRequest, BrokerFeedbackRequest, BrokerListAssistantsRequest,
+    BrokerMessage, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
+    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerSetSessionTitleRequest,
     BrokerStatusRequest, BrokerSteerTaskRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
@@ -53,7 +53,9 @@ use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
 use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthoringAccess};
 use crate::acp::result_tool::ResultToolAccess;
-use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
+use crate::acp::session_info::{
+    normalize_session_title, SessionInfo, SessionInfoAccess, SessionTitleUpdateOutcome,
+};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::models::AgentPick;
 use serde_json::Value;
@@ -626,6 +628,12 @@ impl DelegationListener {
                 // and there is nothing to tear down on cancel.
                 session_response(self.process_session_info(req).await)?
             }
+            BrokerMessage::CurrentSession(req) => {
+                session_response(self.process_current_session(req).await)?
+            }
+            BrokerMessage::SetSessionTitle(req) => {
+                session_title_update_response(self.process_set_session_title(req).await)?
+            }
             BrokerMessage::TaskProgress(req) => {
                 task_ack_response(self.process_task_progress(req).await)?
             }
@@ -1170,6 +1178,56 @@ impl DelegationListener {
             .await
     }
 
+    /// Validate the token, resolve the caller's own bound conversation id, and
+    /// return its metadata (without parsing the transcript).
+    async fn process_current_session(&self, req: BrokerCurrentSessionRequest) -> SessionInfo {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return SessionInfo::not_found(0);
+        };
+        let Some(conversation_id) = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+        else {
+            return SessionInfo {
+                found: false,
+                session_id: 0,
+                note: Some(
+                    "This connection is not yet bound to a saved codeg session.".to_string(),
+                ),
+                ..Default::default()
+            };
+        };
+        self.session_info.resolve(conversation_id, 0, None).await
+    }
+
+    /// Validate the token + title, resolve the caller's own bound conversation
+    /// id, and update/lock its title.
+    async fn process_set_session_title(
+        &self,
+        req: BrokerSetSessionTitleRequest,
+    ) -> SessionTitleUpdateOutcome {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return SessionTitleUpdateOutcome::rejected("Invalid or expired session token.");
+        };
+        let clean_title = match normalize_session_title(&req.title) {
+            Ok(t) => t,
+            Err(note) => return SessionTitleUpdateOutcome::rejected(note),
+        };
+        let Some(conversation_id) = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+        else {
+            return SessionTitleUpdateOutcome::rejected(
+                "This connection is not yet bound to a saved codeg session.",
+            );
+        };
+        self.session_info
+            .update_title(conversation_id, clean_title)
+            .await
+    }
+
     /// Validate the token and list the browser tabs an agent may know about.
     ///
     /// An invalid token gets the same answer a runtime with no browser gets:
@@ -1699,6 +1757,19 @@ fn session_response(info: SessionInfo) -> std::io::Result<BrokerResponse> {
     })
 }
 
+/// Serialize a [`SessionTitleUpdateOutcome`] into a [`BrokerResponse`] for the
+/// `SetSessionTitle` arm — the companion renders it into the `set_session_title`
+/// tool result.
+fn session_title_update_response(
+    outcome: SessionTitleUpdateOutcome,
+) -> std::io::Result<BrokerResponse> {
+    Ok(BrokerResponse {
+        outcome: serde_json::to_value(&outcome).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+        })?,
+    })
+}
+
 /// Serialize a [`BrowserTabsOutcome`] into a [`BrokerResponse`] for the
 /// `BrowserTabs` arm — the companion renders it into the `browser_list_tabs`
 /// tool result.
@@ -2204,6 +2275,7 @@ mod tests {
     struct StubSessionInfo {
         known: std::collections::HashSet<i32>,
         calls: tokio::sync::Mutex<Vec<(i32, u32, Option<u32>)>>,
+        title_updates: tokio::sync::Mutex<Vec<(i32, String)>>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
@@ -2222,10 +2294,30 @@ mod tests {
                     found: true,
                     session_id,
                     title: Some(format!("session {session_id}")),
+                    title_locked: Some(false),
                     ..Default::default()
                 }
             } else {
                 SessionInfo::not_found(session_id)
+            }
+        }
+
+        async fn update_title(&self, session_id: i32, title: String) -> SessionTitleUpdateOutcome {
+            self.title_updates
+                .lock()
+                .await
+                .push((session_id, title.clone()));
+            if self.known.contains(&session_id) {
+                SessionTitleUpdateOutcome {
+                    updated: true,
+                    session_id: Some(session_id),
+                    previous_title: Some(format!("session {session_id}")),
+                    title: Some(title),
+                    title_locked: true,
+                    note: None,
+                }
+            } else {
+                SessionTitleUpdateOutcome::rejected(format!("No session matches id {session_id}."))
             }
         }
     }
@@ -3710,6 +3802,111 @@ mod tests {
             session_info.calls.lock().await.as_slice(),
             &[(42, 15, Some(31))]
         );
+    }
+
+    #[tokio::test]
+    async fn current_session_resolves_bound_conversation_metadata_only() {
+        let session_info = Arc::new(StubSessionInfo {
+            known: std::collections::HashSet::from([1]),
+            ..Default::default()
+        });
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(tokens, session_info.clone());
+
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg = BrokerMessage::CurrentSession(BrokerCurrentSessionRequest {
+            token: "tok".into(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+
+        assert_eq!(resp.outcome["found"], true);
+        assert_eq!(resp.outcome["session_id"], 1);
+        assert_eq!(resp.outcome["title"], "session 1");
+        assert_eq!(resp.outcome["title_locked"], false);
+        assert_eq!(session_info.calls.lock().await.as_slice(), &[(1, 0)]);
+    }
+
+    #[tokio::test]
+    async fn set_session_title_updates_bound_conversation_and_validates() {
+        let session_info = Arc::new(StubSessionInfo {
+            known: std::collections::HashSet::from([1]),
+            ..Default::default()
+        });
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(tokens, session_info.clone());
+
+        // Valid rename updates conversation #1 with normalized single-line text.
+        let (mut client, mut server) = duplex(8 * 1024);
+        let l = listener.clone();
+        let server_task = tokio::spawn(async move {
+            l.serve_one(&mut server).await.unwrap();
+        });
+        write_frame(
+            &mut client,
+            &BrokerMessage::SetSessionTitle(BrokerSetSessionTitleRequest {
+                token: "tok".into(),
+                title: "  Refactor\n  auth flow  ".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+
+        assert_eq!(resp.outcome["updated"], true);
+        assert_eq!(resp.outcome["session_id"], 1);
+        assert_eq!(resp.outcome["previous_title"], "session 1");
+        assert_eq!(resp.outcome["title"], "Refactor auth flow");
+        assert_eq!(resp.outcome["title_locked"], true);
+        assert_eq!(
+            session_info.title_updates.lock().await.as_slice(),
+            &[(1, "Refactor auth flow".to_string())]
+        );
+
+        // Invalid token is rejected without touching the store.
+        let (mut client, mut server) = duplex(8 * 1024);
+        let l = listener.clone();
+        let server_task = tokio::spawn(async move {
+            l.serve_one(&mut server).await.unwrap();
+        });
+        write_frame(
+            &mut client,
+            &BrokerMessage::SetSessionTitle(BrokerSetSessionTitleRequest {
+                token: "wrong".into(),
+                title: "Should fail".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome["updated"], false);
+        assert_eq!(session_info.title_updates.lock().await.len(), 1);
     }
 
     /// Accepted-policy coverage (deliberate single-tenant scope): a single valid

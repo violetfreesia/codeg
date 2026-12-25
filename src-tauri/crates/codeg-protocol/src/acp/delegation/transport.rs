@@ -231,6 +231,25 @@ pub struct BrokerSessionRequest {
     pub before: Option<u32>,
 }
 
+/// Read metadata for the caller's own current codeg session. Backs the
+/// `get_current_session` MCP tool. Authenticated by the per-launch `token`;
+/// the listener resolves the caller's `parent_connection_id` to its bound
+/// `conversation_id` and returns metadata only (no transcript parse).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerCurrentSessionRequest {
+    pub token: String,
+}
+
+/// Rename the caller's own current codeg session. Backs the
+/// `set_session_title` MCP tool. Authenticated by the per-launch `token`;
+/// the listener resolves the caller's `parent_connection_id` to its bound
+/// `conversation_id`, writes and locks the title, and broadcasts the update.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerSetSessionTitleRequest {
+    pub token: String,
+    pub title: String,
+}
+
 /// Report a progress milestone for the work task driving the parent session.
 /// Backs the `task_progress` MCP tool. Authenticated by the per-launch `token`;
 /// the listener resolves the parent connection from it and the task engine maps
@@ -498,6 +517,8 @@ pub enum BrokerMessage {
     CommitFeedback(BrokerCommitFeedbackRequest),
     Ask(BrokerAskRequest),
     SessionInfo(BrokerSessionRequest),
+    CurrentSession(BrokerCurrentSessionRequest),
+    SetSessionTitle(BrokerSetSessionTitleRequest),
     TaskProgress(BrokerTaskProgressRequest),
     TaskComplete(BrokerTaskCompleteRequest),
     ResultSchema(BrokerResultSchemaRequest),
@@ -907,6 +928,25 @@ pub async fn client_session_round_trip(
     req: &BrokerSessionRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::SessionInfo(req.clone())).await
+}
+
+/// Dispatch a `get_current_session` request and read back the serialized
+/// `acp::session_info::SessionInfo` metadata envelope for the caller's own
+/// conversation.
+pub async fn client_current_session_round_trip(
+    socket_path: &str,
+    req: &BrokerCurrentSessionRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::CurrentSession(req.clone())).await
+}
+
+/// Dispatch a `set_session_title` request and read back the serialized
+/// `acp::session_info::SessionTitleUpdateOutcome` envelope.
+pub async fn client_set_session_title_round_trip(
+    socket_path: &str,
+    req: &BrokerSetSessionTitleRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::SetSessionTitle(req.clone())).await
 }
 
 /// Dispatch a `task_progress` report and read back the `{ recorded }` ack.

@@ -208,6 +208,8 @@ fn normalized_family(name: &str) -> Option<ToolCanonical> {
         | "steer_delegation"
         | "check_user_feedback"
         | "get_session_info"
+        | "get_current_session"
+        | "set_session_title"
         | "task_progress"
         | "task_complete"
         | "create_automation"
@@ -675,6 +677,8 @@ fn exact_alias(key: &str) -> Option<&'static str> {
         "resume_delegation" => "resume_delegation",
         "steer_delegation" => "steer_delegation",
         "get_session_info" => "get_session_info",
+        "get_current_session" => "get_current_session",
+        "set_session_title" => "set_session_title",
         "task_progress" => "task_progress",
         "task_complete" => "task_complete",
         "create_automation" => "create_automation",
@@ -703,6 +707,8 @@ const COMPANION_SUFFIXES: &[(&str, &str)] = &[
     ("create_goal", "create_goal"),
     ("update_goal", "update_goal"),
     ("get_session_info", "get_session_info"),
+    ("get_current_session", "get_current_session"),
+    ("set_session_title", "set_session_title"),
     ("task_progress", "task_progress"),
     ("task_complete", "task_complete"),
     ("create_automation", "create_automation"),
@@ -1021,6 +1027,8 @@ mod tests {
             "steer_delegation",
             "check_user_feedback",
             "get_session_info",
+            "get_current_session",
+            "set_session_title",
             "task_progress",
             "task_complete",
             "create_automation",

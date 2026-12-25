@@ -36,6 +36,7 @@ pub const CODEG_MCP_SERVER: &str = "codeg-mcp";
 pub const CODEG_MCP_AUTO_ALLOWED: &[&str] = &[
     "ask_user_question",
     "get_session_info",
+    "get_current_session",
     "project_list",
     "item_list",
     "item_read",

@@ -224,6 +224,30 @@
     }
   },
   {
+    "name": "get_current_session",
+    "description": "Read metadata for the current codeg session: session id, title, whether the title is locked, agent, status, workspace folder, branch, model, and message count. Read-only and scoped to this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "set_session_title",
+    "description": "Rename the current codeg session. Sets a concise single-line title, locks it against automatic title backfills, and updates the sidebar and header immediately. Scoped strictly to this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The new session title (non-empty, single line, max 200 characters)."
+        }
+      }
+    }
+  },
+  {
     "name": "create_automation",
     "description": "Save a codeg automation: a prompt and project run unattended on a `cron` schedule or on demand. For work that repeats or happens at a set time ('every morning'), not work to do now. Runs can't see this chat. Saving doesn't run it.",
     "inputSchema": {

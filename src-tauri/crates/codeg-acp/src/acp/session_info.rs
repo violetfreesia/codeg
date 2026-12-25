@@ -80,6 +80,9 @@ pub struct SessionInfo {
     pub agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Whether the title is locked against automatic title backfills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_locked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,10 +132,39 @@ impl SessionInfo {
     }
 }
 
-/// Listener-facing access to resolve a session by its codeg conversation id. The
-/// production impl (`crate::commands::session_info::DbSessionInfoLookup`) reads
-/// the DB + parses the on-disk transcript; tests use an in-memory stub. Mirrors
-/// [`crate::acp::feedback::SessionFeedbackAccess`] and
+/// Result of a `set_session_title` MCP call. A rejected call (invalid token,
+/// unsaved session, empty/oversized title, DB error) carries `updated: false`
+/// and a human-readable `note` so the agent can react cleanly.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTitleUpdateOutcome {
+    pub updated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub title_locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl SessionTitleUpdateOutcome {
+    pub fn rejected(note: impl Into<String>) -> Self {
+        Self {
+            updated: false,
+            note: Some(note.into()),
+            ..Default::default()
+        }
+    }
+}
+
+/// Listener-facing access to resolve a session by its codeg conversation id
+/// and update the current session's title. The production impl
+/// (`crate::commands::session_info::DbSessionInfoLookup`) reads/writes the DB,
+/// broadcasts sidebar updates, and parses the on-disk transcript; tests use an
+/// in-memory stub. Mirrors [`crate::acp::feedback::SessionFeedbackAccess`] and
 /// [`crate::acp::question::SessionQuestionAccess`].
 #[async_trait]
 pub trait SessionInfoAccess: Send + Sync {
@@ -142,6 +174,10 @@ pub trait SessionInfoAccess: Send + Sync {
     /// those before turn `before`. A missing / deleted id yields
     /// [`SessionInfo::not_found`].
     async fn resolve(&self, session_id: i32, max_messages: u32, before: Option<u32>) -> SessionInfo;
+
+    /// Update and lock the title of `session_id`, broadcasting the upsert to
+    /// connected clients and syncing bound chat channels.
+    async fn update_title(&self, session_id: i32, title: String) -> SessionTitleUpdateOutcome;
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and

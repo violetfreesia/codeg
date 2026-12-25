@@ -58,6 +58,37 @@ describe("CodegMcpToolCard", () => {
     expect(screen.getByText("Reading session #2122")).toBeInTheDocument()
   })
 
+  it("renders get_current_session and set_session_title cards", () => {
+    renderWithIntl(
+      <CodegMcpToolCard
+        tool="get_current_session"
+        input="{}"
+        state="output-available"
+      />
+    )
+    expect(screen.getByText("Reading current session")).toBeInTheDocument()
+
+    renderWithIntl(
+      <CodegMcpToolCard
+        tool="set_session_title"
+        input={JSON.stringify({ title: "Fix auth flow" })}
+        output={envelope(
+          'Updated session #42 title to "Fix auth flow" (locked).',
+          {
+            updated: true,
+            session_id: 42,
+            title: "Fix auth flow",
+            title_locked: true,
+          }
+        )}
+        state="output-available"
+      />
+    )
+    expect(
+      screen.getByText("Renaming session to Fix auth flow")
+    ).toBeInTheDocument()
+  })
+
   it("puts the progress message itself in the row", () => {
     renderWithIntl(
       <CodegMcpToolCard

@@ -4240,6 +4240,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Lendo a sessão {session}",
         "getSessionInfoNoId": "Lendo uma sessão",
+        "getCurrentSession": "Lendo a sessão atual",
+        "setSessionTitle": "Renomeando a sessão para {title}",
+        "setSessionTitleNoTitle": "Renomeando a sessão atual",
         "taskProgress": "Progresso: {message}",
         "taskProgressNoMessage": "Relatando o progresso da tarefa",
         "taskComplete": "Tarefa concluída · {verdict}",

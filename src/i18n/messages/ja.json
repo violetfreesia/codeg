@@ -4240,6 +4240,9 @@
       "codegMcpTool": {
         "getSessionInfo": "セッション {session} を読み取り中",
         "getSessionInfoNoId": "セッションを読み取り中",
+        "getCurrentSession": "現在のセッションを読み取り中",
+        "setSessionTitle": "セッション名を {title} に変更中",
+        "setSessionTitleNoTitle": "現在のセッション名を変更中",
         "taskProgress": "進捗: {message}",
         "taskProgressNoMessage": "タスクの進捗を報告",
         "taskComplete": "タスク終了 · {verdict}",
