@@ -5018,7 +5018,7 @@
       "label": "État de l’accès à distance",
       "add": "Ajouter un appareil",
       "offTitle": "L’accès à distance n’est pas encore activé",
-      "offDescription": "Activez-le pour continuer à utiliser le Codeg de cet ordinateur depuis votre téléphone ou un autre ordinateur. Le relais SpaceRing est recommandé : il fonctionne sur tout réseau, est chiffré de bout en bout et n’exige aucun port ouvert.",
+      "offDescription": "Activez-le pour continuer à utiliser le Codeg de cet ordinateur depuis un téléphone ou un autre ordinateur. Utilisez un relais sur votre propre serveur depuis n'importe quel réseau, ou l'accès direct.",
       "turnOnSrn": "Activer avec le relais SpaceRing",
       "useDirect": "Utiliser l’accès direct",
       "turnOnSrnShort": "Activer le relais SpaceRing",

@@ -5018,7 +5018,7 @@
       "label": "원격 액세스 상태",
       "add": "기기 추가",
       "offTitle": "원격 액세스가 아직 꺼져 있습니다",
-      "offDescription": "켜면 휴대폰이나 다른 컴퓨터에서 이 컴퓨터의 Codeg를 이어서 사용할 수 있습니다. SpaceRing 릴레이를 권장합니다: 어떤 네트워크에서도 쓸 수 있고, 종단 간 암호화되며, 포트를 열 필요가 없습니다.",
+      "offDescription": "켜면 휴대폰이나 다른 컴퓨터에서 이 컴퓨터의 Codeg를 계속 사용할 수 있습니다. 자체 서버의 릴레이는 어떤 네트워크에서든 사용할 수 있으며, 직접 액세스도 가능합니다.",
       "turnOnSrn": "SpaceRing 릴레이로 켜기",
       "useDirect": "직접 액세스 사용",
       "turnOnSrnShort": "SpaceRing 릴레이 켜기",

@@ -5018,7 +5018,7 @@
       "label": "遠端存取狀態",
       "add": "新增裝置",
       "offTitle": "還沒有開啟遠端存取",
-      "offDescription": "開啟後，可以在手機或其他電腦上繼續使用這台電腦上的 Codeg。推薦 SpaceRing 中繼：任何網路都能用，端對端加密，不用開放連接埠。",
+      "offDescription": "開啟後，可以在手機或其他電腦上繼續使用這台電腦上的 Codeg。可以用你自己伺服器上的中繼，任何網路都能用；也可以直接存取。",
       "turnOnSrn": "用 SpaceRing 中繼開啟",
       "useDirect": "使用直接存取",
       "turnOnSrnShort": "開啟 SpaceRing 中繼",

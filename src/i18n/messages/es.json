@@ -5018,7 +5018,7 @@
       "label": "Estado del acceso remoto",
       "add": "Añadir dispositivo",
       "offTitle": "El acceso remoto aún no está activado",
-      "offDescription": "Actívalo para seguir usando el Codeg de este ordenador desde tu móvil u otro ordenador. Recomendamos el relé de SpaceRing: funciona en cualquier red, tiene cifrado de extremo a extremo y no requiere abrir puertos.",
+      "offDescription": "Actívalo para seguir usando el Codeg de este equipo desde un teléfono u otro equipo. Usa un relé en tu propio servidor desde cualquier red, o el acceso directo.",
       "turnOnSrn": "Activar con el relé de SpaceRing",
       "useDirect": "Usar acceso directo",
       "turnOnSrnShort": "Activar relé de SpaceRing",

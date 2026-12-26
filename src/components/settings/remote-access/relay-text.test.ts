@@ -196,11 +196,20 @@ describe("relay-text", () => {
       push: false,
     }
     const srn = link({ id: "srn", kind: "srn", name: "SpaceRing" })
-    expect(deviceQuotaNote(device, status([srn, link()]), t)).toBe(
-      'devices.paired.onlyVia:{"relays":"Home","excluded":"relay.hosted.shortName"}'
+    // Excluded only from the hidden SpaceRing relay: nothing to say.
+    expect(deviceQuotaNote(device, status([srn, link()]), t)).toBe(null)
+    expect(deviceQuotaNote(device, status([srn]), t)).toBe(null)
+    // Excluded from a self-hosted relay, the note names the rest.
+    const excludedOwn = {
+      ...device,
+      excludedFrom: [{ relayId: "own-2", reason: "over_limit" as const }],
+    }
+    const office = link({ id: "own-2", name: "Office" })
+    expect(deviceQuotaNote(excludedOwn, status([srn, link(), office]), t)).toBe(
+      'devices.paired.onlyVia:{"relays":"Home","excluded":"Office"}'
     )
-    expect(deviceQuotaNote(device, status([srn]), t)).toBe(
-      'devices.paired.noRelayRoom:{"excluded":"relay.hosted.shortName"}'
+    expect(deviceQuotaNote(excludedOwn, status([office]), t)).toBe(
+      'devices.paired.noRelayRoom:{"excluded":"Office"}'
     )
     const unlimited = { ...device, excludedFrom: [] }
     expect(deviceQuotaNote(unlimited, status([]), t)).toBe(null)

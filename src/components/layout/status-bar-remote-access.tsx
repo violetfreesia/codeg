@@ -5,14 +5,14 @@
  * reach this Codeg right now, by direct access (the web service) or through
  * a relay, and how many are using it. A passive signal first — the glyph is
  * green while some method is up, amber (with a dot) while one is switched on
- * but needs attention (its port taken, SpaceRing wanting a sign-in, a relay
- * refusing its key, no relay reachable), and the number beside it counts the
- * devices in remote use.
+ * but needs attention (its port taken, a relay refusing its key, no relay
+ * reachable), and the number beside it counts the devices in remote use.
  *
  * The popover says in one line how far this Codeg reaches, offers the fix
- * for a problem right where it is said (signing in to SpaceRing happens in
- * place), lists the devices in use, and switches each method on its own —
- * SpaceRing, every self-hosted relay and direct access, as Settings does.
+ * for a problem right where it is said, lists the devices in use, and
+ * switches each method on its own — every self-hosted relay and direct
+ * access, as Settings does. The SpaceRing (SR) relay is hidden here and in
+ * Settings: only relays on the user's own server are shown.
  *
  * Shown in the desktop's own windows and, since codeg-server has relays and
  * devices too, to a browser on codeg-server's direct access (which cannot
@@ -73,19 +73,12 @@ import {
   type RemoteAccessSummary,
 } from "@/components/remote-access/summary"
 import {
-  isRegionUnsetError,
-  regionName,
-} from "@/components/settings/remote-access/region-text"
-import {
   linkStateText,
   linkTone,
   relayCommandErrorMessage,
-  srnEnableErrorMessage,
   type StatusTone,
   type Translate,
 } from "@/components/settings/remote-access/relay-text"
-import { useSrnSwitch } from "@/components/settings/remote-access/use-srn-switch"
-import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import {
   getWebServiceConfig,
@@ -97,7 +90,7 @@ import {
   type WebServiceHost,
 } from "@/lib/api"
 import { formatTimeAgo } from "@/lib/relative-time"
-import { setRelaySrnEnabled, updateOwnRelay } from "@/lib/remote-access/api"
+import { updateOwnRelay } from "@/lib/remote-access/api"
 import type { RelayLinkStatus, RelayStatus } from "@/lib/remote-access/types"
 import {
   hasRemoteAccessUi,
@@ -148,8 +141,6 @@ interface StartFailure {
 
 /** What the problem note says and which fix it offers. */
 type Problem =
-  | { kind: "srn_sign_in" }
-  | { kind: "srn_scope" }
   /** A relay stopped (or never came up) for a reason only Settings fixes. */
   | { kind: "relay"; link: RelayLinkStatus }
   /** Relays switched on, none usable, and no link says why. */
@@ -171,21 +162,20 @@ function directState(
   return { kind: "problem", reason: "port_in_use", port: blockedPort }
 }
 
-/** The one problem the note shows: SpaceRing first (fixable in place), then
- *  the self-hosted relays, then direct access. */
+/** The one problem the note shows: the self-hosted relays first, then
+ *  direct access. */
 function primaryProblem(
   relay: RelayStatus | null | undefined,
   direct: DirectAccessState
 ): Problem | null {
   if (relay) {
     for (const link of relay.links) {
-      const problem = linkProblem(link, relay)
-      if (problem === "srn_sign_in") return { kind: "srn_sign_in" }
-      if (problem === "srn_scope") return { kind: "srn_scope" }
-      if (problem) return { kind: "relay", link }
+      if (linkProblem(link)) return { kind: "relay", link }
     }
     if (relayProblem(relay) === "no_relay") {
-      const failing = relay.links.find((l) => l.enabled && l.error !== null)
+      const failing = relay.links.find(
+        (l) => l.kind === "own" && l.enabled && l.error !== null
+      )
       return failing ? { kind: "relay", link: failing } : { kind: "no_relay" }
     }
   }
@@ -344,18 +334,21 @@ function DevicesInUse({
   const line = (...parts: Array<string | null>) =>
     parts.filter((part): part is string => Boolean(part)).join(" · ")
   const relayName = (id: string | null) => {
-    const link = relay?.links.find((l) => l.id === id)
-    if (!link) return null
-    return link.kind === "srn" ? t("spaceRing") : link.name
+    const link = relay?.links.find((l) => l.id === id && l.kind === "own")
+    return link?.name ?? null
   }
 
   const rows: ReactNode[] = []
   let count = 0
   /** Device groups already listed: a phone connected both ways is one. */
   const listedGroups = new Set<string>()
-  if (relay?.enabled) {
+  if (relay?.links.some((l) => l.kind === "own" && l.enabled)) {
     for (const device of relayDevices ?? []) {
       if (!device.online) continue
+      // A device in through the hidden SpaceRing relay is not listed as a
+      // relay device (its direct-access row, if any, still shows).
+      const viaLink = relay.links.find((l) => l.id === device.viaRelayId)
+      if (viaLink?.kind === "srn") continue
       if (device.group) listedGroups.add(device.group)
       const via = relayName(device.viaRelayId)
       count += 1
@@ -426,7 +419,6 @@ function DevicesInUse({
 export function StatusBarRemoteAccess() {
   const t = useTranslations("Folder.statusBar.remoteAccess")
   const st = useSettingsT()
-  const locale = useLocale()
   const startErrorMessage = useWebServerStartErrorMessage()
   const [visible] = useState(hasRemoteAccessUi)
   // A browser here is on codeg-server's direct access: it is always on, and
@@ -439,22 +431,10 @@ export function StatusBarRemoteAccess() {
   const [open, setOpen] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [srnBusy, setSrnBusy] = useState(false)
   const [ownBusy, setOwnBusy] = useState<string | null>(null)
-  // SpaceRing sign-in started here, shared with Settings: it waits for the
-  // account, ends when the sign-in is declined or lapses, and (for "turn on
-  // with SpaceRing") switches SpaceRing on once the account is signed in.
-  const srnSwitchCtl = useSrnSwitch(relay, refreshRelay)
-  // A browser signed in as a device confirms these with the access token.
+  // A browser signed in as a device confirms relay switches with the
+  // access token.
   const tokenConfirm = useSharedTokenConfirm()
-  // Choosing the first region is Settings' dialog.
-  const wantsRegion = srnSwitchCtl.choosingRegion
-  const { setChoosingRegion } = srnSwitchCtl
-  useEffect(() => {
-    if (!wantsRegion) return
-    setChoosingRegion(false)
-    openRemoteAccessSettings({ chooseRegion: true })
-  }, [wantsRegion, setChoosingRegion])
   const [failure, setFailure] = useState<StartFailure | null>(null)
   /** Direct access was left on, but its port is taken by something else. */
   const [blockedPort, setBlockedPort] = useState<number | null>(null)
@@ -507,7 +487,6 @@ export function StatusBarRemoteAccess() {
   const running = status ?? null
   const problem =
     summary.tone === "warning" ? primaryProblem(relay, direct) : null
-  const srnLink = relay?.links.find((l) => l.kind === "srn") ?? null
   const ownLinks = relay?.links.filter((l) => l.kind === "own") ?? []
   const isOff = direct.kind === "off" && !summary.relayOn
 
@@ -515,13 +494,6 @@ export function StatusBarRemoteAccess() {
     setOpen(false)
     openRemoteAccessSettings()
   }
-  /** Settings, with SpaceRing's region dialog open (which then turns
-   *  SpaceRing on). */
-  const chooseRegion = () => {
-    setOpen(false)
-    openRemoteAccessSettings({ chooseRegion: true })
-  }
-
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) return
@@ -588,32 +560,6 @@ export function StatusBarRemoteAccess() {
     else setPending(target)
   }
 
-  /** Signs this Codeg's own account in to SpaceRing — the one the hosted
-   *  relay uses. Called straight from the click: on the web the sign-in
-   *  opens its tab within it. */
-  const signIn = () => srnSwitchCtl.signIn(false)
-
-  const toggleSrn = async (enabled: boolean) => {
-    // The first time on, a region is chosen first: Settings asks for it.
-    if (enabled && relay?.srnRegion.selectedState === "unset") {
-      chooseRegion()
-      return
-    }
-    setSrnBusy(true)
-    try {
-      await tokenConfirm.run((...o) => setRelaySrnEnabled(enabled, ...o))
-    } catch (e) {
-      // The status read here may predate the region being forgotten.
-      if (isSharedTokenCancel(e)) return
-      if (enabled && isRegionUnsetError(e)) chooseRegion()
-      else if (enabled) toast.error(srnEnableErrorMessage(e, st))
-      else toast.error(relayCommandErrorMessage(e, st))
-    } finally {
-      setSrnBusy(false)
-      void refreshRelay()
-    }
-  }
-
   const toggleOwn = async (link: RelayLinkStatus, enabled: boolean) => {
     setOwnBusy(link.id)
     try {
@@ -629,27 +575,7 @@ export function StatusBarRemoteAccess() {
     }
   }
 
-  /** "Turn on with SpaceRing": signs in first when needed, and leaves the
-   *  region to Settings when none was chosen yet. */
-  const enableWithSrn = () => {
-    if (!relay) {
-      openSettings()
-      return
-    }
-    if (!relay.srn.signedIn || relay.srn.needsScope) {
-      srnSwitchCtl.signIn(true)
-      return
-    }
-    void toggleSrn(true)
-  }
-
   // ── Head ────────────────────────────────────────────────────────────
-  const srnRegionName = (() => {
-    const region = relay?.srnRegion
-    const chosen = region?.regions.find((r) => r.id === region.selected)
-    return chosen ? regionName(chosen, locale) : (srnLink?.region ?? null)
-  })()
-
   let headline: string
   if (isOff) headline = t("status.off")
   else if (summary.relayOnline) headline = t("status.anyNetwork")
@@ -659,11 +585,8 @@ export function StatusBarRemoteAccess() {
   const problemName = (() => {
     if (!problem) return null
     switch (problem.kind) {
-      case "srn_sign_in":
-      case "srn_scope":
-        return t("srnRelay")
       case "relay":
-        return problem.link.kind === "srn" ? t("srnRelay") : problem.link.name
+        return problem.link.name
       case "no_relay":
         return t("relays")
       case "direct":
@@ -675,13 +598,7 @@ export function StatusBarRemoteAccess() {
   if (relay) {
     for (const link of relay.links) {
       if (!link.enabled || link.state !== "online") continue
-      inUseNames.push(
-        link.kind === "srn"
-          ? srnRegionName
-            ? t("srnWithRegion", { region: srnRegionName })
-            : t("spaceRing")
-          : link.name
-      )
+      if (link.kind === "own") inUseNames.push(link.name)
     }
   }
   if (summary.directOnline) inUseNames.push(t("direct"))
@@ -713,23 +630,10 @@ export function StatusBarRemoteAccess() {
       </Button>
     )
     switch (problem.kind) {
-      case "srn_sign_in":
-        note = {
-          text: t("problem.srnSignedOut"),
-          fix: fixButton(t("fix.signInAgain"), signIn, srnSwitchCtl.busy),
-        }
-        break
-      case "srn_scope":
-        note = {
-          text: t("problem.srnScope"),
-          fix: fixButton(t("fix.reauthorize"), signIn, srnSwitchCtl.busy),
-        }
-        break
       case "relay":
         note = {
           text: t("problem.relay", {
-            name:
-              problem.link.kind === "srn" ? t("spaceRing") : problem.link.name,
+            name: problem.link.name,
             reason: linkStateText(problem.link, st),
           }),
           fix: fixButton(t("fix.openSettings"), openSettings),
@@ -757,116 +661,6 @@ export function StatusBarRemoteAccess() {
   }
 
   // ── Methods ─────────────────────────────────────────────────────────
-  let srnRow: ReactNode = null
-  if (relay) {
-    const enabled = srnLink?.enabled ?? false
-    const { srn } = relay
-    let meta: ReactNode
-    let control: ReactNode
-    const accountButton = (label: string) => (
-      <Button
-        size="xs"
-        variant="outline"
-        disabled={srnSwitchCtl.busy}
-        onClick={signIn}
-      >
-        {label}
-      </Button>
-    )
-    const srnSwitch = (
-      <Switch
-        aria-label={t("srnRelay")}
-        checked={enabled}
-        disabled={srnBusy}
-        onCheckedChange={(next) => void toggleSrn(next)}
-      />
-    )
-    if (isOff && !enabled) {
-      // Nothing is on yet: say what SpaceRing offers, not its state.
-      meta = <span className="truncate">{t("srnHint")}</span>
-      control = !srn.signedIn
-        ? accountButton(t("signIn"))
-        : srn.needsScope
-          ? accountButton(t("fix.reauthorize"))
-          : srnSwitch
-    } else if (!srn.signedIn) {
-      meta = (
-        <>
-          <Dot tone={enabled ? "warn" : "off"} />
-          <span className="truncate">
-            {enabled ? t("srnSignInAgain") : t("srnSignedOut")}
-          </span>
-        </>
-      )
-      // Switched on, it can still be switched off; the note offers the
-      // sign-in.
-      control = enabled ? srnSwitch : accountButton(t("signIn"))
-    } else if (srn.needsScope) {
-      meta = (
-        <>
-          <Dot tone={enabled ? "warn" : "off"} />
-          <span className="truncate">{t("srnNeedsScope")}</span>
-        </>
-      )
-      control = enabled ? srnSwitch : accountButton(t("fix.reauthorize"))
-    } else {
-      if (!srnLink || !enabled) {
-        meta = (
-          <>
-            <Dot tone="off" />
-            {t("off")}
-          </>
-        )
-      } else if (srnLink.state === "online") {
-        meta = (
-          <>
-            <Dot tone="ok" />
-            <span className="truncate">
-              {srnRegionName
-                ? t("onlineIn", { region: srnRegionName })
-                : t("online")}
-            </span>
-          </>
-        )
-      } else {
-        meta = (
-          <>
-            <Dot tone={linkTone(srnLink)} />
-            <span
-              className="truncate"
-              title={srnLink.error?.message || undefined}
-            >
-              {linkStateText(srnLink, st)}
-            </span>
-          </>
-        )
-      }
-      control = srnSwitch
-    }
-    srnRow = (
-      <Row
-        icon={
-          <IconBox>
-            <SrnRingIcon className="size-[15px]" />
-          </IconBox>
-        }
-        title={
-          <>
-            <span className="truncate">{t("srnRelay")}</span>
-            {isOff ? (
-              <span className="inline-flex h-[18px] shrink-0 items-center rounded-4xl bg-muted px-2 text-[11px] font-medium text-muted-foreground">
-                {t("recommended")}
-              </span>
-            ) : null}
-          </>
-        }
-        control={control}
-      >
-        {meta}
-      </Row>
-    )
-  }
-
   const ownRows = ownLinks.map((link) => (
     <Row
       key={link.id}
@@ -1076,33 +870,22 @@ export function StatusBarRemoteAccess() {
           )}
 
           <Section caption={t("methods")}>
-            {srnRow}
             {ownRows}
             {directRow}
           </Section>
 
           <div className={cn("flex gap-2 border-t", BLOCK)}>
             {isOff ? (
-              <>
-                <Button
-                  className="flex-1"
-                  disabled={srnBusy || srnSwitchCtl.busy}
-                  onClick={enableWithSrn}
-                >
-                  <SrnRingIcon className="size-4" />
-                  {t("enableWithSrn")}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="shrink-0"
-                  aria-label={t("settings")}
-                  title={t("settings")}
-                  onClick={openSettings}
-                >
-                  <Settings2 className="size-3.5" />
-                </Button>
-              </>
+              // Nothing on yet: adding a relay on one's own server (or
+              // turning direct access on above) starts in Settings.
+              <Button
+                variant="outline"
+                className="flex-1"
+                onClick={openSettings}
+              >
+                <Settings2 className="size-3.5" />
+                {t("settings")}
+              </Button>
             ) : (
               <Button
                 className="flex-1"
@@ -1152,7 +935,6 @@ export function StatusBarRemoteAccess() {
         </AlertDialogContent>
       </AlertDialog>
       {tokenConfirm.dialog}
-      {srnSwitchCtl.tokenDialog}
     </>
   )
 }

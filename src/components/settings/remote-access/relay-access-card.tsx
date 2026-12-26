@@ -1,24 +1,15 @@
 "use client"
 
-// The relay rows of "Connection methods": SpaceRing's hosted relay (sign in
-// right here, then a switch; expanded, its region, its account and whether
-// the account's devices need confirming), each
-// self-hosted relay on a row of its own, and the row that adds one from the
-// link it prints — plus the "Advanced" section, resetting this computer's
-// remote access identity. Relay access as a whole is on while any of these
-// relays is switched on; there is no switch of its own.
+// The relay rows of "Connection methods": each self-hosted relay on a row
+// of its own, and the row that adds one from the link it prints — plus the
+// "Advanced" section, resetting this computer's remote access identity.
+// Relay access as a whole is on while any of these relays is switched on;
+// there is no switch of its own. The SpaceRing (SR) relay is hidden in this
+// build: only relays on the user's own server are offered.
 
 import { useState } from "react"
-import {
-  ChevronRight,
-  KeyRound,
-  Loader2,
-  Pencil,
-  Plus,
-  Server,
-  Trash2,
-} from "lucide-react"
-import { useLocale, useTranslations } from "next-intl"
+import { KeyRound, Loader2, Pencil, Plus, Server, Trash2 } from "lucide-react"
+import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import {
@@ -26,7 +17,6 @@ import {
   useSharedTokenConfirm,
   type SharedTokenCall,
 } from "@/components/remote-access/shared-token-confirm"
-import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -37,12 +27,11 @@ import {
   resetRelayIdentity,
   updateOwnRelay,
 } from "@/lib/remote-access/api"
-import type { RelayLinkStatus, RelayStatus } from "@/lib/remote-access/types"
+import type { RelayLinkStatus } from "@/lib/remote-access/types"
 import { cn } from "@/lib/utils"
 
 import {
   ConfirmDialog,
-  ExpandButton,
   IconBox,
   ItemRow,
   Pill,
@@ -51,296 +40,20 @@ import {
   Section,
   Slot,
   StatusDot,
-  SubRow,
-  SubRows,
   useLooseT,
   WARN_TEXT,
 } from "./parts"
-import {
-  regionLatencyText,
-  regionStatusLine,
-  selectedRegionName,
-} from "./region-text"
 import {
   hostOf,
   linkStateText,
   linkTone,
   ownRelayProblemOf,
   relayCommandErrorMessage,
-  srnAccountText,
-  srnIssueOf,
-  srnLinkOf,
 } from "./relay-text"
-import {
-  SRN_ACCOUNT_SETTINGS_HREF,
-  useSettingsNavigate,
-} from "./settings-navigation"
-import { SrnAccountApprovalSubRow } from "./srn-account-approval"
-import { SrnRegionSubRow } from "./srn-region"
-import type { SrnSwitchController } from "./use-srn-switch"
 
 /** How to run a relay of one's own. */
 export const RELAY_HOSTING_DOCS_URL =
   "https://github.com/spacering-net/codeg/blob/main/docs/relay-hosting.md"
-
-/** A warning said in a row's line: the dot and the words in amber. */
-function WarnLine({ text, title }: { text: string; title?: string }) {
-  return (
-    <>
-      <StatusDot tone="warn" />
-      <span className={WARN_TEXT} title={title || undefined}>
-        {text}
-      </span>
-    </>
-  )
-}
-
-/** "Online · Japan · 82 ms": the selected region and its latency, the
- *  parts known. */
-function useSrnOnlineText(status: RelayStatus): string {
-  const lt = useLooseT()
-  const locale = useLocale()
-  const region = status.srnRegion
-  const parts = [lt("relay.linkState.online")]
-  const name = selectedRegionName(region, locale)
-  if (name) parts.push(name)
-  const selected = region.regions.find((r) => r.id === region.selected)
-  const latency =
-    selected?.rttMs != null ? regionLatencyText(selected, lt) : null
-  if (latency) parts.push(latency)
-  return parts.join(" · ")
-}
-
-export function SrnRelayRow({
-  status,
-  refresh,
-  srn,
-  open,
-  onOpenChange,
-}: {
-  /** `undefined` while loading; `null` when it could not be read. */
-  status: RelayStatus | null | undefined
-  refresh: () => Promise<void>
-  srn: SrnSwitchController
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const t = useTranslations("RemoteAccessSettings.relay.hosted")
-  const icon = (
-    <IconBox>
-      <SrnRingIcon className="size-5" />
-    </IconBox>
-  )
-  const title = (
-    <>
-      {t("name")}
-      <Pill>{t("recommended")}</Pill>
-    </>
-  )
-
-  if (!status) {
-    return (
-      <ItemRow
-        icon={icon}
-        title={title}
-        line={
-          status === null ? <WarnLine text={t("unavailable")} /> : undefined
-        }
-        controls={
-          <>
-            <Slot />
-            <Switch checked={false} disabled aria-label={t("switchLabel")} />
-          </>
-        }
-      />
-    )
-  }
-  return (
-    <SrnRelayRowBody
-      status={status}
-      refresh={refresh}
-      srn={srn}
-      open={open}
-      onOpenChange={onOpenChange}
-      icon={icon}
-      title={title}
-    />
-  )
-}
-
-function SrnRelayRowBody({
-  status,
-  refresh,
-  srn,
-  open,
-  onOpenChange,
-  icon,
-  title,
-}: {
-  status: RelayStatus
-  refresh: () => Promise<void>
-  srn: SrnSwitchController
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  icon: React.ReactNode
-  title: React.ReactNode
-}) {
-  const t = useTranslations("RemoteAccessSettings.relay.hosted")
-  const lt = useLooseT()
-  const locale = useLocale()
-  const navigate = useSettingsNavigate()
-  const onlineText = useSrnOnlineText(status)
-  const link = srnLinkOf(status)
-  const enabled = link?.enabled ?? false
-  const account = status.srn
-  const issue = srnIssueOf(status)
-
-  const signInButton = (label: string, variant: "default" | "outline") => (
-    <Button
-      size="sm"
-      variant={variant}
-      onClick={() => srn.signIn(true)}
-      title={srn.signingIn ? t("signingIn") : undefined}
-    >
-      {srn.signingIn ? (
-        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-      ) : null}
-      {label}
-    </Button>
-  )
-
-  let line: React.ReactNode
-  let action: React.ReactNode
-  let expandable = false
-  if (!account.signedIn && !enabled) {
-    line = srn.signingIn ? (
-      <>
-        <StatusDot tone="busy" />
-        <span>{t("signingIn")}</span>
-      </>
-    ) : (
-      t("signInToUse")
-    )
-    action = signInButton(t("signInAndTurnOn"), "outline")
-  } else if (issue?.kind === "signIn") {
-    line = srn.signingIn ? (
-      <>
-        <StatusDot tone="busy" />
-        <span>{t("signingIn")}</span>
-      </>
-    ) : (
-      <WarnLine text={t("signInExpired")} />
-    )
-    action = signInButton(t("signInAgain"), "default")
-  } else if (account.needsScope) {
-    line = srn.signingIn ? (
-      <>
-        <StatusDot tone="busy" />
-        <span>{t("signingIn")}</span>
-      </>
-    ) : (
-      <WarnLine
-        text={
-          account.displayName
-            ? t("needsScope", { name: account.displayName })
-            : t("needsScopeAnonymous")
-        }
-      />
-    )
-    action = signInButton(t("reauthorize"), "default")
-  } else {
-    if (!link || !enabled) {
-      line = (
-        <>
-          <StatusDot tone="off" />
-          <span>{t("off")}</span>
-        </>
-      )
-    } else if (issue?.kind === "region") {
-      line = <WarnLine text={lt("relay.region.status.missing")} />
-    } else if (link.state === "online") {
-      line = (
-        <>
-          <StatusDot tone="ok" />
-          <span>{onlineText}</span>
-        </>
-      )
-    } else {
-      const tone = linkTone(link)
-      line =
-        tone === "warn" || tone === "error" ? (
-          <WarnLine
-            text={linkStateText(link, lt)}
-            title={link.error?.message}
-          />
-        ) : (
-          <>
-            <StatusDot tone={tone} />
-            <span title={link.error?.message || undefined}>
-              {linkStateText(link, lt)}
-            </span>
-          </>
-        )
-    }
-    action = (
-      <Switch
-        checked={enabled}
-        disabled={srn.busy}
-        onCheckedChange={(next) => void srn.setEnabled(next)}
-        aria-label={t("switchLabel")}
-      />
-    )
-    // Off, the region can still be changed when it is what kept SpaceRing
-    // from coming on: the switch alone would only try the same one again.
-    expandable =
-      enabled ||
-      (status.srnRegion.selectedState !== "unset" &&
-        regionStatusLine(status.srnRegion, locale, lt) !== null)
-  }
-
-  const accountText = srnAccountText(status, link, lt)
-  const detail =
-    expandable && open ? (
-      <SubRows>
-        <SrnRegionSubRow status={status} refresh={refresh} />
-        <SubRow label={t("account")} hint={accountText} inline>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => navigate(SRN_ACCOUNT_SETTINGS_HREF)}
-          >
-            {t("manageAccount")}
-            <ChevronRight className="size-3.5" aria-hidden="true" />
-          </Button>
-        </SubRow>
-        <SrnAccountApprovalSubRow />
-      </SubRows>
-    ) : null
-
-  return (
-    <ItemRow
-      icon={icon}
-      title={title}
-      line={line}
-      controls={
-        <>
-          <Slot>
-            {expandable ? (
-              <ExpandButton
-                open={open}
-                onOpenChange={onOpenChange}
-                label={t("details")}
-              />
-            ) : null}
-          </Slot>
-          {action}
-        </>
-      }
-      detail={detail}
-      onToggle={expandable ? () => onOpenChange(!open) : undefined}
-    />
-  )
-}
 
 export function OwnRelayRow({
   link,

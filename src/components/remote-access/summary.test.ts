@@ -134,10 +134,10 @@ describe("summarizeRemoteAccess", () => {
     expect(s.directProblem).toBe(true)
   })
 
-  /** Yellow wins over green: one method working must not hide that the
-   *  other needs the person. */
-  it("turns yellow when SpaceRing needs a sign-in, even with another relay up", () => {
-    const s = summarizeRemoteAccess({
+  /** The SpaceRing relay is hidden: signed out, online or switched on, it
+   *  changes neither the colour nor the problem. */
+  it("ignores the SpaceRing relay entirely", () => {
+    const signedOut = summarizeRemoteAccess({
       direct: RUNNING,
       relay: relay({
         srn: { signedIn: false, needsScope: false, displayName: null },
@@ -145,8 +145,18 @@ describe("summarizeRemoteAccess", () => {
       }),
       directClients: 0,
     })
-    expect(s.tone).toBe("warning")
-    expect(s.relayProblem).toBe("srn_sign_in")
+    expect(signedOut.tone).toBe("online")
+    expect(signedOut.relayProblem).toBeNull()
+
+    const onlySrn = summarizeRemoteAccess({
+      direct: OFF,
+      relay: relay({ links: [srnLink()], onlineDevices: 2 }),
+      directClients: 0,
+    })
+    expect(onlySrn.tone).toBe("idle")
+    expect(onlySrn.relayOn).toBe(false)
+    expect(onlySrn.relayOnline).toBe(false)
+    expect(onlySrn.devices).toBe(0)
   })
 })
 
@@ -156,12 +166,12 @@ describe("relayProblem", () => {
     expect(relayProblem(status)).toBeNull()
   })
 
-  it("asks to re-authorize a login without the relay scope", () => {
+  it("never asks about the SpaceRing account", () => {
     const status = relay({
       srn: { signedIn: true, needsScope: true, displayName: "me" },
       links: [srnLink({ state: "error" })],
     })
-    expect(relayProblem(status)).toBe("srn_scope")
+    expect(relayProblem(status)).toBeNull()
   })
 
   it("names a rejected access key", () => {
@@ -172,8 +182,11 @@ describe("relayProblem", () => {
     expect(relayProblem(relay({ links: [rejected] }))).toBe("key_rejected")
   })
 
-  it("says no relay when none is switched on", () => {
-    expect(relayProblem(relay())).toBe("no_relay")
+  it("is none when no self-hosted relay is switched on", () => {
+    expect(relayProblem(relay())).toBeNull()
+    expect(
+      relayProblem(relay({ links: [link({ enabled: false, state: "off" })] }))
+    ).toBeNull()
   })
 
   it("says no relay when every relay keeps failing to connect", () => {
@@ -191,8 +204,6 @@ describe("relayProblem", () => {
 })
 
 describe("linkTone", () => {
-  const account = relay()
-
   it("colours each state", () => {
     expect(linkTone(link(), account)).toBe("ok")
     expect(linkTone(link({ state: "connecting" }), account)).toBe("busy")
@@ -201,14 +212,11 @@ describe("linkTone", () => {
       state: "error",
       error: { code: "key_rejected", message: "" },
     })
-    expect(linkTone(rejected, account)).toBe("error")
+    expect(linkTone(rejected)).toBe("error")
   })
 
-  it("is yellow for a SpaceRing relay waiting on the account", () => {
-    const signedOut = relay({
-      srn: { signedIn: false, needsScope: false, displayName: null },
-    })
-    expect(linkTone(srnLink({ state: "error" }), signedOut)).toBe("warn")
+  it("never warns for the hidden SpaceRing relay", () => {
+    expect(linkTone(srnLink({ state: "error" }))).toBe("off")
   })
 })
 

@@ -5018,7 +5018,7 @@
       "label": "远程访问状态",
       "add": "添加设备",
       "offTitle": "还没有开启远程访问",
-      "offDescription": "开启后，可以在手机或其他电脑上继续使用这台电脑上的 Codeg。推荐 SpaceRing 中继：任何网络都能用，端到端加密，不用开放端口。",
+      "offDescription": "开启后，可以在手机或其他电脑上继续使用这台电脑上的 Codeg。可以用你自己服务器上的中继，任何网络都能用；也可以直接访问。",
       "turnOnSrn": "用 SpaceRing 中继开启",
       "useDirect": "使用直接访问",
       "turnOnSrnShort": "开启 SpaceRing 中继",

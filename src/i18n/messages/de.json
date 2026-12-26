@@ -5018,7 +5018,7 @@
       "label": "Status des Fernzugriffs",
       "add": "Gerät hinzufügen",
       "offTitle": "Fernzugriff ist noch nicht eingeschaltet",
-      "offDescription": "Schalte ihn ein, um das Codeg auf diesem Computer vom Handy oder einem anderen Computer aus weiterzunutzen. Empfohlen ist das SpaceRing-Relay: Es funktioniert in jedem Netz, ist Ende-zu-Ende-verschlüsselt und braucht keine offenen Ports.",
+      "offDescription": "Schalten Sie es ein, um Codeg auf diesem Computer vom Handy oder einem anderen Computer aus weiter zu nutzen. Nutzen Sie ein Relay auf Ihrem eigenen Server aus jedem Netzwerk oder den Direktzugriff.",
       "turnOnSrn": "Mit SpaceRing-Relay einschalten",
       "useDirect": "Direktzugriff verwenden",
       "turnOnSrnShort": "SpaceRing-Relay einschalten",
