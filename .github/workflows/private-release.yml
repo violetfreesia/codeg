@@ -196,7 +196,7 @@ jobs:
       matrix:
         include:
           - name: "macOS arm64"
-            runner: "xcode-27"
+            runner: "macos-15"
             target: "aarch64-apple-darwin"
           - name: "Windows x64"
             runner: "windows-2022"
