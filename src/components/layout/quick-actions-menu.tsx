@@ -2,8 +2,8 @@
 
 /**
  * The quick actions: the app's always-on launcher, inside the one menu at the
- * status bar's leading edge (`status-bar-srn.tsx`), between the SRN
- * account's head and its sign-in row.
+ * status bar's leading edge (`status-bar-srn.tsx`). That menu is theirs
+ * alone: no SRN account head above them and no sign-in row below.
  *
  * Every entry here already exists somewhere else (the sidebar's nav rows, the
  * folder-list context menu, the top-left chrome, the file tab strip's "+",
@@ -27,12 +27,11 @@
  * a copy here could only ever act on whatever folder happened to be active,
  * which is not what a folder-scoped action means.
  *
- * The rows are the whole menu's (`status-bar-menu-rows.tsx`): the account's
- * are drawn with them too, on the grid its head sets.
+ * The rows are the whole menu's (`status-bar-menu-rows.tsx`).
  *
  * In three parts, because the menu is not this file's: {@link useQuickActions}
  * holds the state and the handlers, {@link QuickActionsItems} draws the rows
- * inside the account menu's content, and {@link QuickActionsDialogs} renders
+ * inside the menu's content, and {@link QuickActionsDialogs} renders
  * the dialogs as siblings of that menu, not inside it: the menu unmounts its
  * content on close — submenus included — which would take a nested dialog
  * with it.

@@ -25,9 +25,7 @@ vi.mock("@/components/layout/command-dropdown", () => ({
   CommandDropdown: () => null,
 }))
 vi.mock("@/components/layout/status-bar-srn", () => ({
-  StatusBarSrn: ({ compact }: { compact?: boolean }) => (
-    <span data-testid="srn" data-compact={compact ? "true" : "false"} />
-  ),
+  StatusBarSrn: () => <span data-testid="quick-actions" />,
 }))
 vi.mock("@/components/layout/status-bar-remote-access", () => ({
   StatusBarRemoteAccess: () => <span data-testid="remote-access" />,
@@ -58,20 +56,21 @@ describe("StatusBar", () => {
     ).toEqual(["mcp-service", "remote-access"])
   })
 
-  /** The SRN entry holds the bar's leading corner — the sidebar's icon rail —
-   *  alone: its menu carries the quick actions, which no longer have a
-   *  launcher of their own. The workspace stats follow it. On phones it is
-   *  the ring or avatar alone. */
+  /** The quick-actions entry holds the bar's leading corner — the sidebar's
+   *  icon rail — alone: no SRN status or sign-in in this corner. The
+   *  workspace stats follow it. */
   it.each([
     ["wide", false],
     ["narrow", true],
-  ])("leads with the SRN entry in the %s layout", (_label, mobile) => {
-    viewport.mobile = mobile
-    const { container } = render(<StatusBar />)
-    const srn = screen.getByTestId("srn")
-    const leading = container.firstElementChild?.firstElementChild
-    expect(leading?.firstElementChild).toBe(srn)
-    expect(srn.nextElementSibling).toBe(screen.getByTestId("stats"))
-    expect(srn).toHaveAttribute("data-compact", mobile ? "true" : "false")
-  })
+  ])(
+    "leads with the quick-actions entry in the %s layout",
+    (_label, mobile) => {
+      viewport.mobile = mobile
+      const { container } = render(<StatusBar />)
+      const entry = screen.getByTestId("quick-actions")
+      const leading = container.firstElementChild?.firstElementChild
+      expect(leading?.firstElementChild).toBe(entry)
+      expect(entry.nextElementSibling).toBe(screen.getByTestId("stats"))
+    }
+  )
 })

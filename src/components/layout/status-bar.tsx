@@ -20,13 +20,11 @@ export function StatusBar() {
   const isMobile = useIsMobile()
 
   if (isMobile) {
-    // Mobile mirrors the desktop bar: the SRN entry (whose menu also holds
-    // the quick actions) and the workspace stats on the left, the command
-    // launcher + alerts on the right. `h-8` (matching desktop) gives the h-6
-    // command control room. The branch selector and context-window circle
-    // live in the below-composer row, so those are the bar's only two
-    // clusters. The SRN entry is its ring or avatar alone here: a name would
-    // crowd the stats out.
+    // Mobile mirrors the desktop bar: the quick-actions entry and the
+    // workspace stats on the left, the command launcher + alerts on the
+    // right. `h-8` (matching desktop) gives the h-6 command control room.
+    // The branch selector and context-window circle live in the
+    // below-composer row, so those are the bar's only two clusters.
     return (
       <div
         ref={watchStatusBarFit}
@@ -36,7 +34,7 @@ export function StatusBar() {
         )}
       >
         <div className="flex min-w-0 items-center gap-3">
-          <StatusBarSrn compact />
+          <StatusBarSrn />
           <StatusBarStats />
         </div>
         <div className="flex items-center gap-3">
@@ -69,13 +67,13 @@ export function StatusBar() {
     >
       {/* The branch selector, context-window circle and agent connection status
           moved to the below-composer folder/branch row; the left side now
-          carries the SRN account entry (the window's bottom-left corner) —
-          one menu for the account and the quick actions — then the
-          workspace stats.
+          carries the quick-actions entry (the window's bottom-left
+          corner) — one menu for the quick actions, with no SRN status or
+          sign-in — then the workspace stats.
 
           Leading padding is `ps-2` (+ the canvas margin), not the symmetric `px-4` the trailing edge
-          keeps (`pe-4`): it drops the SRN entry's glyph — the ring, or the
-          avatar once signed in — onto the same vertical rail as the expanded
+          keeps (`pe-4`): it drops the entry's glyph — the ring — onto the
+          same vertical rail as the expanded
           sidebar's nav icons (New chat / Search / Automations / To-dos) and
           the folder / conversation icons below them, so the leading edge reads
           as one column top to bottom. Both are logical, so a right-to-left
@@ -89,12 +87,7 @@ export function StatusBar() {
           just the axis) additionally requires the glyph to be the sidebar's
           0.875rem: the ring and the avatar are both `size-3.5`. Measured
           against the built stylesheet, the glyph occupies exactly 13–27px.
-          Everything is rem-sized, so it stays locked under app zoom.
-
-          The signed-in name follows the box, inside the same capsule. The
-          quick actions used to have a launcher of their own beside it; they
-          are now the rows of the entry's menu, so nothing else sits
-          on the rail. */}
+          Everything is rem-sized, so it stays locked under app zoom. */}
       <div className="flex min-w-0 items-center gap-3">
         <StatusBarSrn />
         <StatusBarStats />

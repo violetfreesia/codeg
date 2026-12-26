@@ -4,16 +4,16 @@ import { NextIntlClientProvider } from "next-intl"
 import { useEffect } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-// The quick actions, as they are now: the rows of the status bar's one menu,
-// between the SRN account's head and its sign-in row (`status-bar-srn.tsx`),
-// opened from the account's trigger — the routes, then, after a divider, the
+// The quick actions, as they are now: the rows of the status bar's one menu
+// (`status-bar-srn.tsx`) — theirs alone, with no SRN account head above them
+// and no sign-in row below — opened from its trigger: the routes, then,
+// after a divider, the
 // launch group: "Open project", "Open remote workspace" (desktop), "Open
 // local workspace" (a remote workspace window), then "Open browser tab" and
 // "Show pet" (desktop). The menu is a thin router over existing entry points,
 // so every one of them is stubbed: the test's job is to prove each row reaches
 // the right door (and that the desktop-only rows disappear off the desktop),
-// not to re-test the doors. The account itself is stubbed too — signed out —
-// and is `status-bar-srn.test.tsx`'s.
+// not to re-test the doors.
 const mocks = vi.hoisted(() => {
   const connections = [
     { id: 11, name: "prod-box", base_url: "https://prod.example" },
@@ -101,15 +101,6 @@ vi.mock("./remote-workspace-manage-dialog", () => ({
     open ? <div>REMOTE-MANAGE-DIALOG</div> : null,
 }))
 
-// The account above the quick actions: signed out, and still.
-vi.mock("@/lib/srn-account/source", () => ({
-  getSrnAccountSource: () => ({
-    kind: "desktop",
-    read: async () => ({ status: "signedOut" }),
-    onChange: async () => () => {},
-  }),
-}))
-
 import { StatusBarSrn } from "./status-bar-srn"
 import {
   HarnessViewProvider,
@@ -138,17 +129,12 @@ async function mountAndOpen({ harnessUpdates = 0 } = {}) {
       </HarnessViewProvider>
     </NextIntlClientProvider>
   )
-  // The account is read before the trigger names it.
-  await screen.findByRole("button", { name: "SRN account: not signed in" })
   await reopen()
 }
 
-/** Re-open the already-mounted menu — each item click closes it. The one
- *  trigger is the account's, described as the quick actions too. */
+/** Re-open the already-mounted menu — each item click closes it. */
 async function reopen() {
-  await userEvent.click(
-    screen.getByRole("button", { description: "Quick actions" })
-  )
+  await userEvent.click(screen.getByRole("button", { name: "Quick actions" }))
 }
 
 async function clickItem(name: string | RegExp) {
@@ -167,7 +153,7 @@ function topRows() {
     .map((el) => el.textContent)
 }
 
-/** The whole top level: the account's head, dividers, and the rows. */
+/** The whole top level: dividers and the rows. */
 function layout() {
   return [...screen.getAllByRole("menu")[0].children].map((el) => {
     if (el.getAttribute("role") === "group") return "head"
@@ -203,26 +189,20 @@ afterEach(() => {
   window.innerWidth = 1024
 })
 
-describe("Quick actions, in the status bar's account menu", () => {
-  it("has no trigger of its own: the account's opens them", async () => {
+describe("Quick actions, in the status bar's menu", () => {
+  it("one trigger, and no SRN status or sign-in in the menu", async () => {
     await mountAndOpen()
-    // One button on the bar, named by the account, described as the quick
-    // actions; one menu, the account's head first, the quick actions, and
-    // the account's sign-in at the foot.
     const [trigger] = screen.getAllByRole("button", { hidden: true })
-    expect(trigger).toHaveAccessibleName("SRN account: not signed in")
-    expect(trigger).toHaveAccessibleDescription("Quick actions")
-    expect(screen.queryByRole("button", { name: "Quick actions" })).toBeNull()
+    expect(trigger).toHaveAccessibleName("Quick actions")
     const rows = topRows()
     expect(rows[0]).toBe(PA_ROW)
-    expect(rows[rows.length - 1]).toBe("Sign in to SRN")
+    expect(rows[rows.length - 1]).toBe("Show pet")
+    expect(screen.queryByText(/SRN|Sign in/)).toBeNull()
   })
 
   it("the routes first, a divider, then the launch group, with no group titles", async () => {
     await mountAndOpen()
     expect(layout()).toEqual([
-      "head",
-      "—",
       PA_ROW,
       "Automations2",
       "To-dos",
@@ -234,8 +214,6 @@ describe("Quick actions, in the status bar's account menu", () => {
       "Open remote workspace",
       "Open browser tab",
       "Show pet",
-      "—",
-      "Sign in to SRN",
     ])
     for (const name of ["Open project", "Open remote workspace"]) {
       const row = screen.getByRole("menuitem", { name })
@@ -416,8 +394,6 @@ describe("Quick actions, in the status bar's account menu", () => {
     // the desktop; the remote workspaces and the extras are the desktop's, so
     // they go whole.
     expect(layout()).toEqual([
-      "head",
-      "—",
       PA_ROW,
       "Automations2",
       "To-dos",
@@ -426,8 +402,6 @@ describe("Quick actions, in the status bar's account menu", () => {
       HARNESS_ROW,
       "—",
       "Open project",
-      "—",
-      "Sign in to SRN",
     ])
     await openSub("Open project")
     expect(subRows("Open project")).toEqual([
@@ -459,7 +433,6 @@ describe("Quick actions, in the status bar's account menu", () => {
       "Open local workspace",
       "Open browser tab",
       "Show pet",
-      "Sign in to SRN",
     ])
     const local = screen.getByRole("menuitem", { name: "Open local workspace" })
     // A plain row: it opens a window, not a submenu.
