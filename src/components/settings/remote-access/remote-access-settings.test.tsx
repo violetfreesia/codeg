@@ -11,7 +11,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { WebServerInfo, WebServiceConfig } from "@/lib/api"
-import { srnRegion, srnRegionStatus } from "@/lib/remote-access/testing"
+import { srnRegionStatus } from "@/lib/remote-access/testing"
 import type {
   DirectDevice,
   RelayDevice,
@@ -244,17 +244,21 @@ beforeEach(() => {
 })
 
 describe("RemoteAccessSettings — status card", () => {
-  it("with nothing on, offers SpaceRing and direct access", async () => {
+  it("with nothing on, offers direct access and no SpaceRing relay", async () => {
     mount()
     await directKnown()
 
     const card = statusCard()
     expect(card).toHaveTextContent("Remote access isn't on yet")
-    // SpaceRing off: no region latencies are measured.
-    expect(relayApi.measureSrnRegions).not.toHaveBeenCalled()
+    expect(card).not.toHaveTextContent(/SpaceRing/)
+    expect(screen.queryByText(/SpaceRing|Sign in/)).toBeNull()
     expect(
       within(card).queryByRole("button", { name: "Add device" })
     ).not.toBeInTheDocument()
+    // The custom-server relay is added from the methods list below.
+    expect(
+      screen.getByRole("button", { name: "Add self-hosted relay" })
+    ).toBeInTheDocument()
 
     fireEvent.click(
       within(card).getByRole("button", { name: "Use direct access" })
@@ -264,105 +268,19 @@ describe("RemoteAccessSettings — status card", () => {
     await waitFor(() => expect(api.startWebServer).toHaveBeenCalled())
   })
 
-  it("with nothing on, turns SpaceRing on by asking for a region first", async () => {
-    relayApi.refreshSrnRegions.mockResolvedValue(relay())
-    mount()
-    await directKnown()
-
-    fireEvent.click(
-      within(statusCard()).getByRole("button", {
-        name: "Turn on with SpaceRing relay",
-      })
-    )
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Choose a region"
-    )
-    expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
-  })
-
-  /** "Turn on with SpaceRing" in the status bar, with no region chosen,
-   *  opens this page in the Settings window asking for the region. */
-  it("opens the region dialog when the status bar asked for it", async () => {
-    relayApi.refreshSrnRegions.mockResolvedValue(relay())
-    localStorage.setItem("codeg:relay-choose-srn-region", String(Date.now()))
-    mount()
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Choose a region"
-    )
-    // Asked once: not again on the next visit.
-    expect(localStorage.getItem("codeg:relay-choose-srn-region")).toBeNull()
-  })
-
-  it("opens the region dialog when asked from another window later", async () => {
-    relayApi.refreshSrnRegions.mockResolvedValue(relay())
-    mount()
-    await directKnown()
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
-    act(() => {
-      localStorage.setItem("codeg:relay-choose-srn-region", String(Date.now()))
-      window.dispatchEvent(
-        new StorageEvent("storage", {
-          key: "codeg:relay-choose-srn-region",
-          newValue: String(Date.now()),
-        })
-      )
-    })
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Choose a region"
-    )
-  })
-
-  it("ignores a stale ask for the region dialog", async () => {
-    localStorage.setItem(
-      "codeg:relay-choose-srn-region",
-      String(Date.now() - 5 * 60_000)
-    )
-    mount()
-    await directKnown()
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
-  })
-
-  /** Over the plan's computers: room is made in SpaceRing's console. */
-  it("offers SpaceRing's console when the plan has no room for this computer", async () => {
+  it("online through a self-hosted relay, says through what and how many devices", async () => {
     env.relayStatus = relay({
-      links: [
-        srnLink({
-          enabled: true,
-          state: "error",
-          error: { code: "srn_host_limit", message: "" },
-        }),
-      ],
-      srnRegion: srnRegionStatus({ selected: "kr", selectedState: "ok" }),
-    })
-    mount()
-    await directKnown()
-
-    const card = statusCard()
-    expect(card).toHaveTextContent("SpaceRing relay has stopped")
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Open SpaceRing console" })
-    )
-    expect(signIn.openInstanceConsole).toHaveBeenCalledTimes(1)
-  })
-
-  it("online through SpaceRing, says through what and how many devices", async () => {
-    env.relayStatus = relay({
-      links: [srnLink({ enabled: true, state: "online" })],
+      // SpaceRing online too: hidden, so it is not named as a way in.
+      links: [srnLink({ enabled: true, state: "online" }), ownLink()],
       onlineDevices: 1,
-      srnRegion: srnRegionStatus({
-        selected: "jp",
-        selectedState: "ok",
-        regions: [srnRegion({ id: "jp", name: "Japan", names: {}, rttMs: 82 })],
-      }),
     })
     mount()
     await directKnown()
 
     const card = statusCard()
     expect(card).toHaveTextContent("Reachable from any network")
-    expect(card).toHaveTextContent(
-      "Through SpaceRing relay (Japan) · 1 device in use"
-    )
+    expect(card).toHaveTextContent("Through Home relay · 1 device in use")
+    expect(screen.queryByText(/SpaceRing/)).toBeNull()
     fireEvent.click(within(card).getByRole("button", { name: "Add device" }))
     expect(screen.getByTestId("connect-dialog")).toHaveAttribute(
       "data-tab",
@@ -370,31 +288,7 @@ describe("RemoteAccessSettings — status card", () => {
     )
   })
 
-  it("says when this computer's clock is far off SpaceRing's", async () => {
-    env.relayStatus = relay({
-      links: [srnLink({ enabled: true, state: "online" })],
-      clockSkewSecs: -905,
-    })
-    mount()
-    await directKnown()
-
-    const skew = within(statusCard()).getByTestId("relay-clock-skew")
-    expect(skew).toHaveTextContent(
-      "This computer's clock is about 15 min off from SpaceRing's"
-    )
-  })
-
-  it("says nothing about the clock while it is close enough", async () => {
-    env.relayStatus = relay({
-      links: [srnLink({ enabled: true, state: "online" })],
-    })
-    mount()
-    await directKnown()
-
-    expect(screen.queryByTestId("relay-clock-skew")).toBeNull()
-  })
-
-  it("on direct access only, offers SpaceRing next to Add device", async () => {
+  it("on direct access only, offers no SpaceRing relay next to Add device", async () => {
     api.getWebServerStatus.mockResolvedValue(info())
     env.clients = 2
     mount()
@@ -404,11 +298,7 @@ describe("RemoteAccessSettings — status card", () => {
       )
     )
     expect(statusCard()).toHaveTextContent("2 devices in use")
-    expect(
-      within(statusCard()).getByRole("button", {
-        name: "Turn on SpaceRing relay",
-      })
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/SpaceRing/)).toBeNull()
     fireEvent.click(
       within(statusCard()).getByRole("button", { name: "Add device" })
     )
@@ -418,7 +308,7 @@ describe("RemoteAccessSettings — status card", () => {
     )
   })
 
-  it("puts a SpaceRing sign-in that lapsed first, and signs in from there", async () => {
+  it("a SpaceRing sign-in that lapsed is not shown at all", async () => {
     env.relayStatus = relay({
       srn: { signedIn: false, needsScope: false, displayName: null },
       links: [srnLink({ enabled: true, state: "error" })],
@@ -426,135 +316,29 @@ describe("RemoteAccessSettings — status card", () => {
     mount()
     await directKnown()
 
-    const card = statusCard()
-    expect(card).toHaveTextContent("SpaceRing relay needs you to sign in again")
-    fireEvent.click(within(card).getByRole("button", { name: "Sign in again" }))
-    expect(signIn.startInstanceSignIn).toHaveBeenCalledTimes(1)
-    // The row offers the same fix instead of its switch.
+    expect(statusCard()).toHaveTextContent("Remote access isn't on yet")
+    expect(screen.queryByText(/SpaceRing|Sign in/)).toBeNull()
     expect(
       screen.queryByRole("switch", { name: "SpaceRing relay" })
     ).not.toBeInTheDocument()
+    expect(signIn.startInstanceSignIn).not.toHaveBeenCalled()
   })
 })
 
 describe("RemoteAccessSettings — relays", () => {
-  it("signed out, signs in right here and then turns SpaceRing on", async () => {
+  it("has no SpaceRing relay row, only self-hosted relays", () => {
     env.relayStatus = relay({
       srn: { signedIn: false, needsScope: false, displayName: null },
-      srnRegion: srnRegionStatus({ selected: "jp", selectedState: "ok" }),
+      links: [srnLink({ enabled: true, state: "online" }), ownLink()],
     })
-    const view = mount()
+    mount()
 
-    expect(screen.getByText("Sign in to SpaceRing to use it")).toBeVisible()
+    expect(screen.queryByText(/SpaceRing|Sign in/)).toBeNull()
     expect(
       screen.queryByRole("switch", { name: "SpaceRing relay" })
     ).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Sign in and turn on" }))
-    expect(signIn.startInstanceSignIn).toHaveBeenCalledTimes(1)
-    expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
-    expect(
-      await screen.findByText("Finish signing in in the browser")
-    ).toBeInTheDocument()
-
-    // The sign-in lands: the relay status says so.
-    env.relayStatus = relay({
-      srnRegion: srnRegionStatus({ selected: "jp", selectedState: "ok" }),
-    })
-    view.rerender(page())
-    await waitFor(() =>
-      expect(relayApi.setRelaySrnEnabled).toHaveBeenCalledWith(true)
-    )
-  })
-
-  it("signed in without the relay scope, asks to re-authorize", () => {
-    env.relayStatus = relay({
-      srn: { signedIn: true, needsScope: true, displayName: "xggz" },
-    })
-    mount()
-
-    expect(
-      screen.getByText(
-        "Signed in as xggz, but not yet authorized to use the relay"
-      )
-    ).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Re-authorize" }))
-    expect(signIn.startInstanceSignIn).toHaveBeenCalled()
-  })
-
-  it("online through SpaceRing: region and account in its details, and a switch", async () => {
-    env.relayStatus = relay({
-      links: [
-        srnLink({
-          enabled: true,
-          state: "online",
-          tier: "free",
-          url: "https://jp-1.relay.codeg.app",
-          limits: { hosts: 2, devices: 4, conns: 8, bps: 0 },
-        }),
-      ],
-      srnRegion: srnRegionStatus({
-        selected: "jp",
-        selectedState: "ok",
-        node: "jp-1",
-        regions: [srnRegion({ id: "jp", name: "Japan", names: {}, rttMs: 82 })],
-      }),
-    })
-    mount()
-
-    // The region latencies are measured as the page opens.
-    expect(relayApi.measureSrnRegions).toHaveBeenCalledTimes(1)
-    expect(relayApi.refreshSrnRegions).not.toHaveBeenCalled()
-    expect(
-      screen.getByRole("switch", { name: "SpaceRing relay" })
-    ).toBeChecked()
-    expect(screen.getByText("Online · Japan · 82 ms")).toBeInTheDocument()
-    expect(screen.queryByText(/jp-1/)).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole("combobox", { name: "SpaceRing region" })
-    ).not.toBeInTheDocument()
-
-    expand("SpaceRing relay settings")
-    expect(
-      screen.getByRole("combobox", { name: "SpaceRing region" })
-    ).toHaveTextContent("Japan · 82 ms")
-    expect(
-      screen.getByText("xggz · Free · Up to 2 computers, 4 devices each")
-    ).toBeInTheDocument()
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage in System settings" })
-    )
-    expect(push).toHaveBeenCalledWith("/settings/system")
-
-    fireEvent.click(screen.getByRole("switch", { name: "SpaceRing relay" }))
-    await waitFor(() =>
-      expect(relayApi.setRelaySrnEnabled).toHaveBeenCalledWith(false)
-    )
-    await waitFor(() => expect(env.refreshRelay).toHaveBeenCalled())
-  })
-
-  /** Off by default; turning it on says what it costs right beside it. */
-  it("lets the SpaceRing account's devices in without asking once turned on", async () => {
-    env.relayStatus = relay({
-      links: [srnLink({ enabled: true, state: "online", tier: "free" })],
-    })
-    relayApi.setSrnAccountAutoApprove.mockResolvedValue(true)
-    mount()
-
-    expand("SpaceRing relay settings")
-    const toggle = screen.getByRole("switch", {
-      name: "Devices signed in to the same SpaceRing account don't need confirmation",
-    })
-    await waitFor(() => expect(toggle).not.toBeDisabled())
-    expect(toggle).not.toBeChecked()
-    expect(
-      screen.getByText(/If someone takes over your SpaceRing account/)
-    ).toBeInTheDocument()
-
-    fireEvent.click(toggle)
-    await waitFor(() =>
-      expect(relayApi.setSrnAccountAutoApprove).toHaveBeenCalledWith(true)
-    )
-    await waitFor(() => expect(toggle).toBeChecked())
+    expect(screen.getByRole("switch", { name: "Use Home relay" })).toBeChecked()
+    expect(relayApi.measureSrnRegions).not.toHaveBeenCalled()
   })
 
   it("switches whether relays are reached through the network proxy", async () => {
@@ -689,11 +473,9 @@ describe("RemoteAccessSettings — relays", () => {
       screen.getByText("Access key rejected; paste the relay link again")
     ).toBeInTheDocument()
     expect(screen.getByText("Online · via Home relay")).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        "Only via Home relay, Office relay: over the device limit of SpaceRing relay"
-      )
-    ).toBeInTheDocument()
+    // Excluded only from the hidden SpaceRing relay: no quota note, and
+    // SpaceRing is not named anywhere on the page.
+    expect(screen.queryByText(/Only via|SpaceRing/)).toBeNull()
   })
 
   it("switches a self-hosted relay, and deletes it after asking", async () => {

@@ -1,6 +1,11 @@
 // What the status-bar entry says about remote access as a whole: its colour,
 // the number beside it and the problems behind a yellow glyph. Pure, so the
 // rules can be read (and tested) in one place.
+//
+// The SpaceRing (SR) relay is hidden in this build: only self-hosted
+// ("own") relays count here — an SR link switched on, signed out or online
+// changes neither the colour nor the problems, exactly as if it were not
+// listed. Direct access is unaffected.
 
 import type { RelayLinkStatus, RelayStatus } from "@/lib/remote-access/types"
 
@@ -16,10 +21,6 @@ export type DirectAccessState =
 
 /** Why relay access needs attention. */
 export type RelayProblem =
-  /** The SpaceRing relay is on but nobody is signed in. */
-  | "srn_sign_in"
-  /** Signed in, but the login predates the relay scope. */
-  | "srn_scope"
   /** A self-hosted relay rejected its access key. */
   | "key_rejected"
   /** Another relay stopped until the user acts (removed computer, quota,
@@ -44,31 +45,19 @@ export interface RemoteAccessSummary {
   devices: number
 }
 
-type SrnAccount = Pick<RelayStatus, "srn">
-
-/** The problem a single relay link has, if any (enabled links only). */
-export function linkProblem(
-  link: RelayLinkStatus,
-  status: SrnAccount
-): RelayProblem | null {
-  if (!link.enabled) return null
-  const code = link.error?.code
-  if (link.kind === "srn") {
-    const signedOut = !status.srn.signedIn || code === "srn_signed_out"
-    if (signedOut) return "srn_sign_in"
-    const scope = status.srn.needsScope || code === "srn_needs_scope"
-    if (scope) return "srn_scope"
-  }
+/** The problem a single relay link has, if any (enabled self-hosted links
+ *  only; the hidden SpaceRing relay never raises one). */
+export function linkProblem(link: RelayLinkStatus): RelayProblem | null {
+  if (!link.enabled || link.kind !== "own") return null
   if (link.state !== "error") return null
-  if (code === "key_rejected") return "key_rejected"
+  if (link.error?.code === "key_rejected") return "key_rejected"
   return "link_error"
 }
 
 /** A dot colour for one relay link. */
-export function linkTone(link: RelayLinkStatus, status: SrnAccount): LinkTone {
-  if (!link.enabled || link.state === "off") return "off"
-  const problem = linkProblem(link, status)
-  if (problem === "srn_sign_in" || problem === "srn_scope") return "warn"
+export function linkTone(link: RelayLinkStatus): LinkTone {
+  if (link.kind !== "own" || !link.enabled || link.state === "off") return "off"
+  const problem = linkProblem(link)
   if (problem) return "error"
   if (link.state === "online") return "ok"
   // Connecting or draining: on its way.
@@ -83,24 +72,22 @@ function isUsable(link: RelayLinkStatus): boolean {
   return link.state === "connecting" && link.error === null
 }
 
-const RELAY_PROBLEM_ORDER: RelayProblem[] = [
-  "srn_sign_in",
-  "srn_scope",
-  "key_rejected",
-  "link_error",
-]
+const RELAY_PROBLEM_ORDER: RelayProblem[] = ["key_rejected", "link_error"]
 
 export function relayProblem(status: RelayStatus): RelayProblem | null {
-  if (!status.enabled) return null
+  const own = status.links.filter((link) => link.kind === "own")
+  // No self-hosted relay switched on is "off", not a problem — whatever
+  // the hidden SpaceRing relay is doing.
+  if (!own.some((link) => link.enabled)) return null
   const found = new Set<RelayProblem>()
-  for (const link of status.links) {
-    const problem = linkProblem(link, status)
+  for (const link of own) {
+    const problem = linkProblem(link)
     if (problem) found.add(problem)
   }
   for (const problem of RELAY_PROBLEM_ORDER) {
     if (found.has(problem)) return problem
   }
-  return status.links.some(isUsable) ? null : "no_relay"
+  return own.some(isUsable) ? null : "no_relay"
 }
 
 function isOnline(link: RelayLinkStatus): boolean {
@@ -118,10 +105,11 @@ export function summarizeRemoteAccess(input: {
   let relayOn = false
   let relayOnline = false
   let devices = 0
-  if (relay?.enabled) {
+  const own = relay?.links.filter((link) => link.kind === "own") ?? []
+  if (own.some((link) => link.enabled)) {
     relayOn = true
-    relayOnline = relay.links.some(isOnline)
-    devices += relay.onlineDevices
+    relayOnline = own.some(isOnline)
+    devices += relay?.onlineDevices ?? 0
   }
   const problem = relay ? relayProblem(relay) : null
   if (directOnline) devices += input.directClients ?? 0

@@ -4801,7 +4801,7 @@
       "label": "Status do acesso remoto",
       "add": "Adicionar dispositivo",
       "offTitle": "O acesso remoto ainda não está ativado",
-      "offDescription": "Ative para continuar usando o Codeg deste computador pelo celular ou por outro computador. Recomendamos o relay da SpaceRing: funciona em qualquer rede, tem criptografia de ponta a ponta e não exige abrir portas.",
+      "offDescription": "Ative para continuar usando o Codeg deste computador a partir de um telefone ou outro computador. Use um relay no seu próprio servidor a partir de qualquer rede, ou o acesso direto.",
       "turnOnSrn": "Ativar com o relay da SpaceRing",
       "useDirect": "Usar acesso direto",
       "turnOnSrnShort": "Ativar relay da SpaceRing",

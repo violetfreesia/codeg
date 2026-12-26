@@ -4801,7 +4801,7 @@
       "label": "Remote access status",
       "add": "Add device",
       "offTitle": "Remote access isn't on yet",
-      "offDescription": "Turn it on to keep using the Codeg on this computer from your phone or another computer. SpaceRing relay is recommended: it works on any network, is end-to-end encrypted and needs no open ports.",
+      "offDescription": "Turn it on to keep using this computer's Codeg from a phone or another computer. Use a relay on your own server from any network, or direct access.",
       "turnOnSrn": "Turn on with SpaceRing relay",
       "useDirect": "Use direct access",
       "turnOnSrnShort": "Turn on SpaceRing relay",

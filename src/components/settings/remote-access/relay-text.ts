@@ -136,12 +136,15 @@ export function ownLinksOf(
   return status?.links.filter((link) => link.kind === "own") ?? []
 }
 
-/** Relays that can take a device right now: the link on and logged in. */
+/** Self-hosted relays that can take a device right now: the link on and
+ *  online. The SpaceRing relay is hidden in this build and never counts. */
 export function onlineRelayLinks(
   status: RelayStatus | null | undefined
 ): RelayLinkStatus[] {
   if (!status?.enabled) return []
-  return status.links.filter((link) => link.enabled && link.state === "online")
+  return status.links.filter(
+    (link) => link.kind === "own" && link.enabled && link.state === "online"
+  )
 }
 
 export function linkTone(link: RelayLinkStatus): StatusTone {
@@ -190,7 +193,13 @@ export function deviceQuotaNote(
   t: Translate
 ): string | null {
   if (device.excludedFrom.length === 0 || !status) return null
-  const byId = new Map(status.links.map((link) => [link.id, link]))
+  // Only self-hosted relays are named: an exclusion from the hidden
+  // SpaceRing relay says nothing here.
+  const byId = new Map(
+    status.links
+      .filter((link) => link.kind === "own")
+      .map((link) => [link.id, link])
+  )
   const excludedIds = new Set(device.excludedFrom.map((e) => e.relayId))
   const excluded = device.excludedFrom
     .map((e) => byId.get(e.relayId))
@@ -198,7 +207,9 @@ export function deviceQuotaNote(
     .map((link) => relayDisplayName(link, t))
   if (excluded.length === 0) return null
   const usable = status.links
-    .filter((link) => link.enabled && !excludedIds.has(link.id))
+    .filter(
+      (link) => link.kind === "own" && link.enabled && !excludedIds.has(link.id)
+    )
     .map((link) => relayDisplayName(link, t))
   const separator = t("listSeparator")
   return usable.length > 0
