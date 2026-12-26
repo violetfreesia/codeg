@@ -18,8 +18,8 @@ use serde_json::Value;
 
 pub use passive::PassiveBinding;
 pub use service::{
-    claude_binding, codex_binding, observe_claude, observe_claude_quota, observe_codex_quota,
-    UPDATED_EVENT,
+    claude_binding, codex_binding, observe_acp_quota, observe_claude, observe_claude_quota,
+    observe_codex_quota, UPDATED_EVENT,
 };
 
 /// The `SDKRateLimitInfo` riding on a prompt claude-agent-acp failed with

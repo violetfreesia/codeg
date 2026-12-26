@@ -60,6 +60,9 @@ enum Target {
     Provider(ProviderTarget),
     /// An extension's usage source (`sources::extensions`).
     Extension(ExtensionTarget),
+    /// Figures pushed directly by a running ACP session via `quota/status_update`.
+    /// Never polled; refreshed solely by session notifications.
+    LiveQuota(AgentType),
 }
 
 /// An extension's usage source as a read target. Two are the same target
@@ -555,9 +558,18 @@ fn min_interval(target: &Target) -> Duration {
 /// longer found stay, unlisted (see [`Entry::listed`]).
 pub(in crate::usage_limits) fn sync_entries(state: &mut State, found: Vec<Discovered>) {
     let mut was_listed: HashMap<String, bool> = HashMap::new();
+    let settings = state.settings.clone();
     for (id, entry) in state.entries.iter_mut() {
         was_listed.insert(id.clone(), entry.listed);
-        entry.listed = false;
+        // Session-pushed ACP quota entries are not produced by disk discovery;
+        // keep them listed as long as usage limits are enabled for their agent.
+        if let Target::LiveQuota(agent) = entry.target {
+            entry.listed = settings
+                .as_ref()
+                .is_some_and(|s| s.enabled && !s.disabled_agents.contains(&agent));
+        } else {
+            entry.listed = false;
+        }
     }
     for item in found {
         match state.entries.get_mut(&item.id) {
@@ -595,6 +607,9 @@ pub(in crate::usage_limits) fn sync_entries(state: &mut State, found: Vec<Discov
 /// Whether `entry` should be read now. `manual` skips only the schedule —
 /// never the minimum interval or a wait (plan §7).
 fn due(entry: &Entry, settings: &UsageLimitsSettings, now: DateTime<Utc>, manual: bool) -> bool {
+    if matches!(entry.target, Target::LiveQuota(_)) {
+        return false;
+    }
     if !entry.listed
         || entry.report.fetching
         || !entry.gate.may_attempt(now, min_interval(&entry.target))
@@ -859,6 +874,7 @@ pub async fn snapshot(db: &AppDatabase, data_dir: &Path) -> UsageLimitsSnapshot 
     state.settings = Some(settings);
     sync_entries(&mut state, found);
     state.agents = rows;
+    sync_live_agent_rows(&mut state);
     snapshot_of(&mut state)
 }
 
@@ -1014,6 +1030,7 @@ async fn read(target: &Target) -> ReadOutcome {
             let result = sources::extensions::fetch(source).await;
             return sources::extensions::read_of(source, result);
         }
+        Target::LiveQuota(_) => return None,
     };
     Some((attempt, None))
 }
@@ -1177,6 +1194,103 @@ pub async fn observe_codex_quota(binding: &PassiveBinding, status: &Value, emitt
         return;
     }
     observe_quota(binding, windows, emitter);
+}
+
+/// Maps an agent type that pushes generic `quota/status_update` snapshots to
+/// its [`UsageSource`].
+fn live_quota_source(agent: AgentType) -> Option<UsageSource> {
+    match agent {
+        AgentType::Pi => Some(UsageSource::Pi),
+        AgentType::OpenCode => Some(UsageSource::OpenCode),
+        AgentType::ClaudeCode => Some(UsageSource::Claude),
+        AgentType::Codex => Some(UsageSource::Codex),
+        AgentType::Antigravity => Some(UsageSource::Antigravity),
+        AgentType::Gemini => Some(UsageSource::Gemini),
+        AgentType::KimiCode => Some(UsageSource::Kimi),
+        AgentType::Grok => Some(UsageSource::Grok),
+        AgentType::Cursor => Some(UsageSource::Cursor),
+        _ => None,
+    }
+}
+
+/// Ensures an agent with a listed session-pushed quota report is shown as
+/// backed by that report rather than `NotApplicable` when disk discovery found
+/// no local subscription login for it.
+fn sync_live_agent_rows(state: &mut State) {
+    let live_ids: Vec<(AgentType, String)> = state
+        .entries
+        .values()
+        .filter(|entry| entry.listed)
+        .filter_map(|entry| match entry.target {
+            Target::LiveQuota(agent) => Some((agent, entry.report.id.clone())),
+            _ => None,
+        })
+        .collect();
+    for (agent, report_id) in live_ids {
+        if let Some(row) = state.agents.iter_mut().find(|r| r.agent_type == agent) {
+            if matches!(row.status, AgentUsageStatus::NotApplicable { .. }) {
+                row.status = AgentUsageStatus::Report { report_id };
+            }
+        }
+    }
+}
+
+/// Folds a generic ACP `quota/status_update` snapshot pushed by an agent
+/// session into a live [`UsageReport`] and returns the [`PassiveBinding`] that
+/// ties the session to that report.
+pub fn observe_acp_quota(
+    agent: AgentType,
+    status: &Value,
+    emitter: &EventEmitter,
+) -> Option<PassiveBinding> {
+    let parsed = sources::acp_quota::parse_status(status)?;
+    let source = live_quota_source(agent)?;
+    let report_id = format!("acp:{}:live", source.as_str());
+    let changed = {
+        let mut state = lock();
+        if !state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.enabled && !s.disabled_agents.contains(&agent))
+        {
+            return None;
+        }
+        let now = Utc::now();
+        let data_at = parsed.data_at.map_or(now, |at| at.min(now));
+        let entry = state.entries.entry(report_id.clone()).or_insert_with(|| {
+            Entry::new(Discovered {
+                id: report_id.clone(),
+                source,
+                target: Target::LiveQuota(agent),
+                refresh: RefreshMode::Auto,
+                provider_name: None,
+                agents: vec![agent],
+            })
+        });
+        let next_state = UsageState::Available(parsed.figures);
+        let changed = !entry.listed
+            || entry.report.state != next_state
+            || entry.report.account_label != parsed.account_label
+            || entry.report.plan_label != parsed.plan_label
+            || entry.report.succeeded_at != Some(data_at);
+        entry.listed = true;
+        entry.report.state = next_state;
+        entry.report.account_label = parsed.account_label;
+        entry.report.plan_label = parsed.plan_label;
+        entry.report.checked_at = Some(now);
+        entry.report.live_at = Some(now);
+        entry.report.succeeded_at = Some(data_at);
+        sync_live_agent_rows(&mut state);
+        changed
+    };
+    if changed {
+        emit(emitter);
+    }
+    Some(PassiveBinding {
+        agent,
+        report_id,
+        fingerprint: None,
+    })
 }
 
 fn observe_quota(
@@ -2264,5 +2378,54 @@ mod tests {
         finish_read(entry, answer(), true, &settings, at(20));
         assert!(matches!(entry.report.state, UsageState::Available(_)));
         assert_eq!(entry.report.succeeded_at, Some(at(20)));
+    }
+
+    #[test]
+    fn live_quota_survives_sync_when_enabled_and_never_polls() {
+        let mut state = State::default();
+        let enabled = UsageLimitsSettings::default();
+        state.settings = Some(enabled.clone());
+        let entry = Entry::new(Discovered {
+            id: "acp:pi:live".into(),
+            source: UsageSource::Pi,
+            target: Target::LiveQuota(AgentType::Pi),
+            refresh: RefreshMode::Auto,
+            provider_name: None,
+            agents: vec![AgentType::Pi],
+        });
+        assert!(!due(&entry, &enabled, at(0), false));
+        assert!(!due(&entry, &enabled, at(0), true));
+        state.entries.insert("acp:pi:live".into(), entry);
+        state.agents.push(AgentUsageRow {
+            agent_type: AgentType::Pi,
+            status: AgentUsageStatus::NotApplicable {
+                reason: NotApplicable::NoSource,
+            },
+        });
+
+        // Discovery returns nothing for Pi, yet live quota stays listed and upgrades the row.
+        sync_entries(&mut state, Vec::new());
+        sync_live_agent_rows(&mut state);
+        assert!(state.entries["acp:pi:live"].listed);
+        assert_eq!(
+            state.agents[0].status,
+            AgentUsageStatus::Report {
+                report_id: "acp:pi:live".into()
+            }
+        );
+
+        // Switching Pi off unlists the live quota on the next sync.
+        let mut disabled = enabled.clone();
+        disabled.disabled_agents.push(AgentType::Pi);
+        state.settings = Some(disabled);
+        sync_entries(&mut state, Vec::new());
+        assert!(!state.entries["acp:pi:live"].listed);
+
+        // Switching the global toggle off also keeps it unlisted.
+        let mut off = enabled;
+        off.enabled = false;
+        state.settings = Some(off);
+        sync_entries(&mut state, Vec::new());
+        assert!(!state.entries["acp:pi:live"].listed);
     }
 }

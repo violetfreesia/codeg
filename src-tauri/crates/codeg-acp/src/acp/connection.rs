@@ -27601,26 +27601,44 @@ struct QuotaStatusUpdateNotification {
 }
 
 /// Fold a [`QuotaStatusUpdateNotification`] into the usage page's figures for
-/// the login this connection's session runs on. Only Claude Code's and
-/// Codex's (codex-acp 2.14.0+, its pools mapped by
-/// [`crate::usage_limits::sources::codex::quota_windows`]): their pool and
-/// meter ids are the ones the mappings know, and another agent that adopts
-/// the extension reports another account. A session with no binding (a key, a
-/// gateway, the page switched off, or a push before the binding settled) takes
-/// nothing; the next push carries the whole snapshot again.
+/// the login this connection's session runs on.
+///
+/// * Claude Code and Codex (codex-acp 2.14.0+): fold into the session's
+///   subscription report using their vendor-specific pool/meter mappings.
+/// * Pi: parse the generic `quota/status_update` snapshot into a session-pushed
+///   report and bind the session to it so the composer context popover shows
+///   the active session's quota directly.
 async fn handle_quota_status_update(
     agent_type: AgentType,
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     notif: QuotaStatusUpdateNotification,
 ) {
+    let status = serde_json::Value::Object(notif.status);
+    if agent_type == AgentType::Pi {
+        let Some(binding) = crate::usage_limits::observe_acp_quota(agent_type, &status, emitter)
+        else {
+            return;
+        };
+        let report_id = binding.report_id.clone();
+        emit_with_state_built(state, emitter, move |s| {
+            let changed = s
+                .usage_limits_binding
+                .as_ref()
+                .map(|b| b.report_id.as_str())
+                != Some(report_id.as_str());
+            s.usage_limits_binding = Some(binding);
+            changed.then_some(AcpEvent::UsageLimitsReport { report_id })
+        })
+        .await;
+        return;
+    }
     if !matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex) {
         return;
     }
     let Some(binding) = state.read().await.usage_limits_binding.clone() else {
         return;
     };
-    let status = serde_json::Value::Object(notif.status);
     if agent_type == AgentType::Codex {
         crate::usage_limits::observe_codex_quota(&binding, &status, emitter).await;
     } else {
