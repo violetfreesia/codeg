@@ -92,7 +92,7 @@ jobs:
                 per_page: 100,
               });
               for (const r of releases) {
-                if (typeof r.tag_name === "string" && r.tag_name.startsWith(prefix)) {
+                if (!r.draft && typeof r.tag_name === "string" && r.tag_name.startsWith(prefix)) {
                   const m = r.tag_name.slice(prefix.length).match(/^(\d+)$/);
                   if (m) nums.push(Number(m[1]));
                 }
@@ -109,7 +109,7 @@ jobs:
             core.setOutput("tag", tag);
 
       - id: release
-        name: Create draft release
+        name: Create or reuse draft release
         if: steps.meta.outputs.should_release == 'true'
         uses: actions/github-script@v7
         env:
@@ -134,9 +134,8 @@ jobs:
               prevTag = "";
             }
 
-            const range = prevTag ? `${prevTag}..HEAD` : "-n 15";
             const logArgs = prevTag
-              ? ["log", "--no-merges", "--pretty=format:- %s (%h)", range]
+              ? ["log", "--no-merges", "--pretty=format:- %s (%h)", `${prevTag}..HEAD`]
               : ["log", "--no-merges", "-n", "15", "--pretty=format:- %s (%h)"];
             const changes = execFileSync("git", logArgs, { encoding: "utf8" }).trim();
 
@@ -147,102 +146,47 @@ jobs:
               changes || "- No commit messages.",
             ].join("\n");
 
-            const created = await github.rest.repos.createRelease({
+            const releases = await github.paginate(github.rest.repos.listReleases, {
               owner,
               repo,
-              tag_name: tag,
-              target_commitish: context.sha,
-              name: `codeg ${tag}`,
-              body: releaseBody,
-              draft: true,
-              prerelease: false,
+              per_page: 100,
             });
+            const existingDraft = releases.find((r) => r.draft && r.tag_name === tag);
 
-            core.info(`Created draft release #${created.data.id} for ${tag}`);
-            core.setOutput("release_id", String(created.data.id));
+            let release;
+            if (existingDraft) {
+              const updated = await github.rest.repos.updateRelease({
+                owner,
+                repo,
+                release_id: existingDraft.id,
+                target_commitish: context.sha,
+                name: `codeg ${tag}`,
+                body: releaseBody,
+                draft: true,
+                prerelease: false,
+              });
+              release = updated.data;
+              core.info(`Reusing existing draft release #${release.id} for ${tag}`);
+            } else {
+              const created = await github.rest.repos.createRelease({
+                owner,
+                repo,
+                tag_name: tag,
+                target_commitish: context.sha,
+                name: `codeg ${tag}`,
+                body: releaseBody,
+                draft: true,
+                prerelease: false,
+              });
+              release = created.data;
+              core.info(`Created draft release #${release.id} for ${tag}`);
+            }
+
+            core.setOutput("release_id", String(release.id));
             core.setOutput("release_body", releaseBody);
 
-  speech:
-    needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
-    name: Speech ${{ matrix.name }}
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: "macOS arm64"
-            runner: "macos-latest"
-            target: "aarch64-apple-darwin"
-          - name: "Windows x64"
-            runner: "windows-2022"
-            target: "x86_64-pc-windows-msvc"
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - id: built
-        name: Restore cached speech engine
-        uses: actions/cache/restore@v4
-        with:
-          path: dist/codeg-speech
-          key: codeg-speech-${{ matrix.target }}-${{ needs.prepare.outputs.speech_key }}
-
-      - name: Install Rust stable
-        if: steps.built.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Install Vulkan SDK (Windows x64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
-        uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: 1.4.309.0
-          cache: true
-
-      - name: Install SPIRV-Headers (Windows x64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
-        shell: pwsh
-        run: |
-          vcpkg install spirv-headers:x64-windows
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
-          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
-          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$prefix"
-
-      - name: Enable long paths (Windows)
-        if: steps.built.outputs.cache-hit != 'true' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
-
-      - name: Build speech engine
-        if: steps.built.outputs.cache-hit != 'true'
-        shell: bash
-        run: node src-tauri/scripts/build-speech.mjs --target ${{ matrix.target }} --out dist/codeg-speech
-
-      - name: Save speech engine cache
-        if: steps.built.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: dist/codeg-speech
-          key: codeg-speech-${{ matrix.target }}-${{ needs.prepare.outputs.speech_key }}
-
-      - name: Upload speech engine artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: codeg-speech-${{ matrix.target }}
-          path: dist/codeg-speech
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
-
   build-tauri:
-    needs:
-      - prepare
-      - speech
+    needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     name: Build ${{ matrix.name }}
     permissions:
@@ -252,7 +196,7 @@ jobs:
       matrix:
         include:
           - name: "macOS arm64"
-            runner: "macos-latest"
+            runner: "macos-14"
             target: "aarch64-apple-darwin"
           - name: "Windows x64"
             runner: "windows-2022"
@@ -285,6 +229,51 @@ jobs:
           workspaces: "./src-tauri -> target"
           shared-key: private-${{ matrix.target }}
 
+      # Speech engine is built in the same runner (and cached by source hash),
+      # avoiding a second macOS queue wait and preventing one OS from blocking
+      # the other's Tauri build.
+      - id: speech_cache
+        name: Restore cached speech engine
+        uses: actions/cache/restore@v4
+        with:
+          path: dist/codeg-speech
+          key: codeg-speech-${{ matrix.target }}-${{ needs.prepare.outputs.speech_key }}
+
+      - name: Install Vulkan SDK (Windows x64)
+        if: steps.speech_cache.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - name: Install SPIRV-Headers (Windows x64)
+        if: steps.speech_cache.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$prefix"
+
+      - name: Enable long paths (Windows)
+        if: steps.speech_cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+
+      - name: Build speech engine
+        if: steps.speech_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: node src-tauri/scripts/build-speech.mjs --target ${{ matrix.target }} --out dist/codeg-speech
+
+      - name: Save speech engine cache
+        if: steps.speech_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: dist/codeg-speech
+          key: codeg-speech-${{ matrix.target }}-${{ needs.prepare.outputs.speech_key }}
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
@@ -315,15 +304,9 @@ jobs:
             fs.writeFileSync(cargoPath, updated);
           '
 
-      - name: Download speech engine
-        uses: actions/download-artifact@v4
-        with:
-          name: codeg-speech-${{ matrix.target }}
-          path: artifacts/codeg-speech
-
       - name: Stage sidecars for Tauri bundle
         shell: bash
-        run: pnpm tauri:prepare-sidecars --target ${{ matrix.target }} --speech-from artifacts/codeg-speech
+        run: pnpm tauri:prepare-sidecars --target ${{ matrix.target }} --speech-from dist/codeg-speech
 
       - name: Ad-hoc sign computer-use helper app (macOS)
         if: contains(matrix.target, 'apple-darwin')
