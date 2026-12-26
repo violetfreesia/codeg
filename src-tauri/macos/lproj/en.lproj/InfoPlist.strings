@@ -1,1 +1,2 @@
 "NSMicrophoneUsageDescription" = "Codeg uses the microphone for voice input, to turn what you say into text.";
+"NSLocalNetworkUsageDescription" = "Codeg needs local network access so agents and tools can connect to local servers and devices.";
