@@ -2129,6 +2129,7 @@
       "showAssistant": "Afficher les conversations des assistants",
       "showWorktrees": "Afficher les branches de worktree",
       "showRecent": "Afficher le groupe Récents",
+      "showAssistants": "Afficher le groupe Assistants",
       "tabsFollowFolder": "Les onglets suivent le dossier",
       "tabsFollowFolderHint": "N'affiche que les onglets de conversation et de fichier du dossier sélectionné. Cliquez sur un dossier pour changer.",
       "toggleFolderExpanded": "Développer ou réduire le dossier",

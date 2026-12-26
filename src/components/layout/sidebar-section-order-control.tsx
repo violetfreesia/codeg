@@ -44,8 +44,8 @@ const MOVE_BUTTON_CLASS = cn(
  * and hover styling all keep working) with `onSelect` prevented — reordering
  * several sections in a row must not slam the menu shut after the first move.
  *
- * `hiddenSections` dims the sections currently switched off (today only
- * "Recent"). They stay listed and stay reorderable: hiding is a separate
+ * `hiddenSections` dims the sections currently switched off ("Assistants"
+ * and "Recent"). They stay listed and stay reorderable: hiding is a separate
  * preference, so a hidden section keeps the slot it will reappear in.
  */
 export function SidebarSectionOrderControl({

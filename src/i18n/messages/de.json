@@ -2129,6 +2129,7 @@
       "showAssistant": "Assistenten-Konversationen anzeigen",
       "showWorktrees": "Worktree-Branches anzeigen",
       "showRecent": "Gruppe „Zuletzt“ anzeigen",
+      "showAssistants": "Gruppe „Assistenten“ anzeigen",
       "tabsFollowFolder": "Tabs folgen dem Ordner",
       "tabsFollowFolderHint": "Zeigt nur die Konversations- und Datei-Tabs des ausgewählten Ordners. Zum Wechseln auf einen Ordner klicken.",
       "toggleFolderExpanded": "Ordner auf- oder zuklappen",

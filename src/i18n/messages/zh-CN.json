@@ -2129,6 +2129,7 @@
       "showAssistant": "显示助手会话",
       "showWorktrees": "显示工作树分支",
       "showRecent": "显示「最近」分组",
+      "showAssistants": "显示「助手」分组",
       "tabsFollowFolder": "标签页跟随文件夹",
       "tabsFollowFolderHint": "只显示所选文件夹的会话和文件标签页，点击文件夹即可切换。",
       "toggleFolderExpanded": "展开或收起文件夹",

@@ -2129,6 +2129,7 @@
       "showAssistant": "Mostrar conversaciones de asistentes",
       "showWorktrees": "Mostrar ramas de worktree",
       "showRecent": "Mostrar grupo Recientes",
+      "showAssistants": "Mostrar grupo Asistentes",
       "tabsFollowFolder": "Pestañas según la carpeta",
       "tabsFollowFolderHint": "Muestra solo las pestañas de conversaciones y archivos de la carpeta seleccionada. Haz clic en una carpeta para cambiar.",
       "toggleFolderExpanded": "Expandir o contraer carpeta",

@@ -2129,6 +2129,7 @@
       "showAssistant": "Mostrar conversas de assistentes",
       "showWorktrees": "Mostrar branches de worktree",
       "showRecent": "Mostrar grupo Recentes",
+      "showAssistants": "Mostrar grupo Assistentes",
       "tabsFollowFolder": "Abas acompanham a pasta",
       "tabsFollowFolderHint": "Mostra apenas as abas de conversas e arquivos da pasta selecionada. Clique em uma pasta para alternar.",
       "toggleFolderExpanded": "Expandir ou recolher pasta",

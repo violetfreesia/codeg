@@ -2129,6 +2129,7 @@
       "showAssistant": "アシスタントの会話を表示",
       "showWorktrees": "ワークツリーブランチを表示",
       "showRecent": "「最近」グループを表示",
+      "showAssistants": "「アシスタント」グループを表示",
       "tabsFollowFolder": "タブをフォルダーに追従",
       "tabsFollowFolderHint": "選択したフォルダーの会話タブとファイルタブだけを表示します。フォルダーをクリックすると切り替わります。",
       "toggleFolderExpanded": "フォルダーを展開・折りたたむ",
