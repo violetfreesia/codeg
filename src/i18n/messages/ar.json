@@ -2350,6 +2350,7 @@
       "showAssistant": "عرض محادثات المساعدين",
       "showWorktrees": "عرض فروع worktree",
       "showRecent": "عرض مجموعة الأحدث",
+      "showAssistants": "عرض مجموعة المساعدين",
       "tabsFollowFolder": "علامات التبويب تتبع المجلد",
       "tabsFollowFolderHint": "إظهار علامات تبويب المحادثات والملفات للمجلد المحدد فقط. انقر على مجلد للتبديل.",
       "toggleFolderExpanded": "توسيع المجلد أو طيه",

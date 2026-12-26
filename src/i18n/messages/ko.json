@@ -2350,6 +2350,7 @@
       "showAssistant": "어시스턴트 대화 표시",
       "showWorktrees": "워크트리 브랜치 표시",
       "showRecent": "'최근' 그룹 표시",
+      "showAssistants": "'어시스턴트' 그룹 표시",
       "tabsFollowFolder": "폴더에 따라 탭 전환",
       "tabsFollowFolderHint": "선택한 폴더의 대화 탭과 파일 탭만 표시합니다. 폴더를 클릭하면 전환됩니다.",
       "toggleFolderExpanded": "폴더 펼치기 또는 접기",

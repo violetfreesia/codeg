@@ -9,6 +9,7 @@ const SHOW_COMPLETED_KEY = "workspace:sidebar-show-completed"
 const SHOW_ASSISTANT_KEY = "workspace:sidebar-show-assistant"
 const SHOW_WORKTREES_KEY = "workspace:sidebar-show-worktrees"
 const SHOW_RECENT_KEY = "workspace:sidebar-show-recent"
+const SHOW_ASSISTANTS_KEY = "workspace:sidebar-show-assistants"
 const RECENT_FILTER_KEY = "workspace:sidebar-recent-filter"
 const NAV_ITEMS_KEY = "workspace:sidebar-nav-items"
 const SORT_MODE_KEY = "workspace:sidebar-sort-mode"
@@ -402,6 +403,33 @@ export function saveShowRecent(value: boolean): void {
   if (typeof window === "undefined") return
   try {
     localStorage.setItem(SHOW_RECENT_KEY, String(value))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Whether the "Assistants" section — the owner's personal assistants — is
+ *  shown, like {@link loadShowRecent} for the Recent section. Defaults to ON;
+ *  only an explicitly-stored "false" (the user unchecked it) hides the
+ *  section. Its POSITION is the separate section-order preference, so hiding
+ *  and re-showing it keeps the slot the user chose. Not to be confused with
+ *  {@link loadShowAssistant}, which lists the assistants' conversations. */
+export function loadShowAssistants(): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const raw = localStorage.getItem(SHOW_ASSISTANTS_KEY)
+    if (raw === "false") return false
+    if (raw === "true") return true
+  } catch {
+    /* ignore */
+  }
+  return true
+}
+
+export function saveShowAssistants(value: boolean): void {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(SHOW_ASSISTANTS_KEY, String(value))
   } catch {
     /* ignore */
   }

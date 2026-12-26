@@ -2350,6 +2350,7 @@
       "showAssistant": "顯示助手會話",
       "showWorktrees": "顯示工作樹分支",
       "showRecent": "顯示「最近」分組",
+      "showAssistants": "顯示「助手」分組",
       "tabsFollowFolder": "分頁跟隨資料夾",
       "tabsFollowFolderHint": "只顯示所選資料夾的會話與檔案分頁，點擊資料夾即可切換。",
       "toggleFolderExpanded": "展開或收合資料夾",

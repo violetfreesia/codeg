@@ -66,6 +66,7 @@ import {
   loadTagFilter,
   saveTagFilter,
   loadShowAssistant,
+  loadShowAssistants,
   loadShowCompleted,
   loadShowRecent,
   loadShowWorktrees,
@@ -74,6 +75,7 @@ import {
   moveSectionInOrder,
   saveNavItemVisibility,
   saveShowAssistant,
+  saveShowAssistants,
   saveShowCompleted,
   saveShowRecent,
   saveShowWorktrees,
@@ -124,13 +126,6 @@ const SHORTCUT_BADGE_CLASS = cn(
   "opacity-0 transition-opacity duration-150",
   "group-hover:opacity-100 group-focus-visible:opacity-100"
 )
-
-// Which sections the order editor should render as switched-off. Module
-// constants rather than a per-render `new Set`, so the reference is stable and
-// the two states are spelled out once. "Recent" is the only section with a
-// visibility toggle today.
-const NO_HIDDEN_SECTIONS: ReadonlySet<SidebarSectionId> = new Set()
-const RECENT_HIDDEN: ReadonlySet<SidebarSectionId> = new Set(["recent"])
 
 // Icon per optional nav row. The visibility checkboxes in the view-options menu
 // carry the same glyph as the row they switch, so that group reads as a mirror
@@ -232,8 +227,8 @@ export function Sidebar() {
   // rem-sized overlay buttons. Mobile has no overlay (the sidebar is a Drawer).
   const leftReserve = leftChromeReserve(platformIsMac && isDesktop(), zoomLevel)
 
-  // `showCompleted` and `showAssistant` default OFF; `showWorktrees` and
-  // `showRecent` default ON
+  // `showCompleted` and `showAssistant` default OFF; `showWorktrees`,
+  // `showRecent` and `showAssistants` default ON
   // (the mount effect below reconciles a persisted override). Each initial
   // value matches its own default so the pre-hydration render doesn't flash as
   // the stored preference is applied.
@@ -241,6 +236,7 @@ export function Sidebar() {
   const [showAssistant, setShowAssistant] = useState(false)
   const [showWorktrees, setShowWorktrees] = useState(true)
   const [showRecent, setShowRecent] = useState(true)
+  const [showAssistants, setShowAssistants] = useState(true)
   // Empty = every nav row shown, which is also the hydrated default — so the
   // pre-hydration render matches for a user who never hid one.
   const [navItems, setNavItems] = useState<SidebarNavItemVisibility>({})
@@ -274,7 +270,14 @@ export function Sidebar() {
     shortcuts.new_conversation,
     isMac
   )
-  const hiddenSections = showRecent ? NO_HIDDEN_SECTIONS : RECENT_HIDDEN
+  // The sections the order editor renders as switched-off: the ones with a
+  // visibility toggle ("Assistants" and "Recent") while they are off.
+  const hiddenSections = useMemo<ReadonlySet<SidebarSectionId>>(() => {
+    const hidden = new Set<SidebarSectionId>()
+    if (!showAssistants) hidden.add("assistants")
+    if (!showRecent) hidden.add("recent")
+    return hidden
+  }, [showAssistants, showRecent])
 
   useEffect(() => {
     // Hydrate from localStorage after mount to keep SSR/CSR markup consistent.
@@ -283,6 +286,7 @@ export function Sidebar() {
     setShowAssistant(loadShowAssistant())
     setShowWorktrees(loadShowWorktrees())
     setShowRecent(loadShowRecent())
+    setShowAssistants(loadShowAssistants())
     setNavItems(loadNavItemVisibility())
     setSortMode(loadSortMode())
     setSectionOrder(loadSectionOrder())
@@ -314,6 +318,11 @@ export function Sidebar() {
   const handleSetShowRecent = useCallback((value: boolean) => {
     setShowRecent(value)
     saveShowRecent(value)
+  }, [])
+
+  const handleSetShowAssistants = useCallback((value: boolean) => {
+    setShowAssistants(value)
+    saveShowAssistants(value)
   }, [])
 
   const handleSetNavItem = useCallback(
@@ -464,6 +473,13 @@ export function Sidebar() {
             onSelect={(event) => event.preventDefault()}
           >
             {t("showRecent")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={showAssistants}
+            onCheckedChange={handleSetShowAssistants}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {t("showAssistants")}
           </DropdownMenuCheckboxItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
@@ -806,6 +822,7 @@ export function Sidebar() {
             showAssistant={showAssistant}
             showWorktrees={showWorktrees}
             showRecent={showRecent}
+            showAssistants={showAssistants}
             sortMode={sortMode}
             sectionOrder={sectionOrder}
             tagFilter={tagFilter}

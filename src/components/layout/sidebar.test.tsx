@@ -50,6 +50,7 @@ const spies = vi.hoisted(() => ({
     showWorktrees?: boolean
     showCompleted?: boolean
     showRecent?: boolean
+    showAssistants?: boolean
     sectionOrder?: readonly string[]
     tagFilter?: TagFilter
   } | null,
@@ -85,6 +86,8 @@ vi.mock("@/components/conversations/sidebar-conversation-list", async () => {
       showWorktrees?: boolean
       showCompleted?: boolean
       showRecent?: boolean
+      showAssistants?: boolean
+      showAssistants?: boolean
       sectionOrder?: readonly string[]
       tagFilter?: TagFilter
     }) => {
@@ -482,6 +485,42 @@ describe("Sidebar — Show Recent group toggle", () => {
     // trips back through the trigger.
     expect(
       screen.getByRole("menuitemcheckbox", { name: "Show Recent group" })
+    ).toBeTruthy()
+  })
+})
+
+describe("Sidebar — Show Assistants group toggle", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    spies.listProps = null
+    mockState.activeFolder = { id: 7, path: "/x" }
+  })
+
+  it("defaults Show Assistants on and threads it to the conversation list", () => {
+    renderSidebar()
+    expect(spies.listProps?.showAssistants).toBe(true)
+  })
+
+  it("respects an explicitly-stored 'false' from localStorage", () => {
+    localStorage.setItem("workspace:sidebar-show-assistants", "false")
+    renderSidebar()
+    expect(spies.listProps?.showAssistants).toBe(false)
+  })
+
+  it("toggling the view-options item off persists the choice and keeps the menu open", async () => {
+    renderSidebar()
+
+    await openViewOptionsGroup("Conversation list")
+    await userEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show Assistants group" })
+    )
+
+    expect(localStorage.getItem("workspace:sidebar-show-assistants")).toBe(
+      "false"
+    )
+    expect(spies.listProps?.showAssistants).toBe(false)
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Show Assistants group" })
     ).toBeTruthy()
   })
 })

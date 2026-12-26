@@ -2350,6 +2350,7 @@
       "showAssistant": "Show assistant conversations",
       "showWorktrees": "Show worktree branches",
       "showRecent": "Show Recent group",
+      "showAssistants": "Show Assistants group",
       "tabsFollowFolder": "Tabs follow folder",
       "tabsFollowFolderHint": "Show only the selected folder's conversation and file tabs. Click a folder to switch.",
       "toggleFolderExpanded": "Expand or collapse folder",

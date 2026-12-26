@@ -1043,6 +1043,11 @@ export interface SidebarConversationListProps {
    *  `sectionOrder`. Defaults to off here; the Sidebar passes the user's
    *  preference, whose product default is ON. */
   showRecent?: boolean
+  /** When off, the "Assistants" section contributes no rows at all — not
+   *  even its header — like `showRecent` for the Recent section. Defaults
+   *  to on; the Sidebar passes the user's preference, whose product
+   *  default is also ON. */
+  showAssistants?: boolean
   /** Narrow every section to conversations carrying these tags (see
    *  `matchesTagFilter`). Must be referentially stable — it feeds the bucket
    *  memos. Defaults to no filter. */
@@ -1071,6 +1076,7 @@ export function SidebarConversationList({
   sectionOrder = DEFAULT_SECTION_ORDER,
   showWorktrees = false,
   showRecent = false,
+  showAssistants = true,
   tagFilter = EMPTY_TAG_FILTER,
   onOpenConversation,
   onNewConversation,
@@ -1866,13 +1872,19 @@ export function SidebarConversationList({
         layout,
         groupExpanded: folderGroupExpanded,
         hideEmptyFolders: tagFilterActive,
-        assistants: { expanded: assistantsExpanded, count: assistantsCount },
+        // Hidden like Recent: no section at all, header included. The
+        // assistants stay reachable from their own page and the quick
+        // actions, and re-showing restores the section's slot and collapse.
+        assistants: showAssistants
+          ? { expanded: assistantsExpanded, count: assistantsCount }
+          : undefined,
         recentGroupingMode,
         currentTime: recentDayStart,
       }),
     [
       assistantsExpanded,
       assistantsCount,
+      showAssistants,
       pinned,
       pinnedExpanded,
       reorderableFolderIds,
