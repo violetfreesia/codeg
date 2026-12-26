@@ -196,7 +196,7 @@ jobs:
       matrix:
         include:
           - name: "macOS arm64"
-            runner: "macos-15"
+            runner: "macos-15-intel"
             target: "aarch64-apple-darwin"
           - name: "Windows x64"
             runner: "windows-2022"
@@ -264,6 +264,8 @@ jobs:
       - name: Build speech engine
         if: steps.speech_cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          TRANSCRIBE_CMAKE_ARGS: ${{ matrix.target == 'aarch64-apple-darwin' && '-DCMAKE_OSX_ARCHITECTURES=arm64 -DGGML_NATIVE=OFF' || '' }}
         run: node src-tauri/scripts/build-speech.mjs --target ${{ matrix.target }} --out dist/codeg-speech
 
       - name: Save speech engine cache
