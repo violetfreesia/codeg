@@ -64,7 +64,6 @@ import {
   useMobileNavActions,
 } from "../mobile-navigator"
 import { MobileTabHeader } from "../mobile-tab-header"
-import { MobileSrnAccountCard } from "./mobile-srn-account-card"
 
 const noSubscribe = () => () => {}
 
@@ -343,12 +342,6 @@ export function MobileSettingsScreen() {
       <MobileTabHeader title={t("tabs.settings")} />
       <ScrollArea className="min-h-0 flex-1">
         <div className="pb-[var(--mobile-tabbar-inset,1.5rem)]">
-          {/* This computer's account — read-only where it cannot be
-              managed from here (a relay, the app) — in every mode. */}
-          <div className="min-h-[4.375rem] px-4 pt-4">
-            <MobileSrnAccountCard />
-          </div>
-
           <Section title={tMe("machine")}>
             <Row
               icon={Monitor}
