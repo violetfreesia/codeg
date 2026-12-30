@@ -2000,6 +2000,7 @@ async fn handle_event(shared: &Arc<Shared>, transport: &Arc<Transport>, event: V
             crate::usage_limits::observe_acp_quota(
                 AgentType::Pi,
                 Some(shared.instance.clone()),
+                Some(&shared.binding),
                 &status,
                 None,
             );
