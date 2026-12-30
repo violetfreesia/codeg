@@ -288,7 +288,10 @@ async fn pi_rpc_runs_the_copy_it_is_given_with_the_agent_dir_offline() {
         "pi",
         r#"read request
 case "$request $*" in
-  *codeg-models*--offline*--no-session*--no-extensions*)
+  *--no-extensions*)
+    exit 1
+    ;;
+  *codeg-models*--offline*--no-session*)
     if [ -n "$PI_CODING_AGENT_DIR" ] && [ "$PI_TEST_EXTRA" = 1 ]; then
       printf '%s\n' '{"id":"codeg-models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai","id":"via-override","reasoning":true,"thinkingLevelMap":{"max":"max"}}]}}'
     fi

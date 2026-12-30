@@ -421,6 +421,52 @@ impl Files {
         providers.dedup();
         providers
     }
+
+    /// Whether Pi may load user extensions or packages that register providers
+    /// dynamically at runtime (`pi.registerProvider(...)`). Because Codeg does
+    /// not run Pi during auth probing, it cannot rule out an extension-provided
+    /// credential ("what Codeg can't judge is `unknown`, never signed out").
+    fn has_extensions(&self, agent_dir: &Path) -> bool {
+        if let Some(settings) = self.settings.as_ref().and_then(Value::as_object) {
+            let has_external_extension = settings
+                .get("extensions")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|item| match item.as_str() {
+                        Some(entry) => {
+                            let trimmed = entry.trim();
+                            !trimmed.is_empty()
+                                && !trimmed.starts_with('-')
+                                && !trimmed.starts_with("+builtin:")
+                                && !trimmed.starts_with("builtin:")
+                        }
+                        None => !item.is_null(),
+                    })
+                });
+            if has_external_extension {
+                return true;
+            }
+            let has_package = settings
+                .get("packages")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            if has_package {
+                return true;
+            }
+        }
+        if let Ok(mut entries) = fs::read_dir(agent_dir.join("extensions")) {
+            if entries.any(|entry| {
+                entry.ok().is_some_and(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    !name.is_empty() && !name.starts_with('.')
+                })
+            }) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// A configured value as Pi resolves it (`resolveConfigValue`): a literal,
@@ -582,7 +628,7 @@ pub(crate) fn keeps(agent_dir: &Path, provider: Option<&str>) -> bool {
     };
     match provider {
         Some(id) => files.auth.is_some_and(|auth| auth.contains_key(id)),
-        None => !files.providers().is_empty(),
+        None => !files.providers().is_empty() || files.has_extensions(agent_dir),
     }
 }
 
@@ -632,13 +678,20 @@ pub fn probe_dir(
     let Some(files) = Files::read(agent_dir) else {
         return AuthReport::default();
     };
+    let has_extensions = files.has_extensions(agent_dir);
     if let Some(provider) = files.selected() {
         let found = credential(&files, provider, env, keys);
-        return report(provider, found).unwrap_or_else(signed_out);
+        return report(provider, found).unwrap_or_else(|| {
+            if has_extensions {
+                AuthReport::default()
+            } else {
+                signed_out()
+            }
+        });
     }
     // None selected: any provider will do; a signed-in one wins over one
     // Codeg can't judge.
-    let mut unresolved = false;
+    let mut unresolved = has_extensions;
     for provider in files.providers() {
         match report(&provider, credential(&files, &provider, env, keys)) {
             Some(found) if found.state == AuthState::SignedIn => return found,
@@ -1343,6 +1396,93 @@ export function findEnvKeys(provider, env) {
                 "{provider}"
             );
         }
+    }
+
+    #[test]
+    fn configured_extensions_or_packages_make_an_empty_store_unknown() {
+        let keys = table();
+
+        // External extension path (e.g. pi-oneapi) with empty auth.json/models.json.
+        let with_ext = agent_with(&[
+            (
+                "settings.json",
+                json!({"extensions": ["/Users/example/pi-oneapi/src/index.ts", "+builtin:tool-search"]}),
+            ),
+            ("auth.json", json!({})),
+        ]);
+        assert_eq!(
+            probe_dir(with_ext.path(), &no_env(), Some(&keys)).state,
+            AuthState::Unknown
+        );
+        assert!(keeps(with_ext.path(), None));
+
+        // Same with defaultProvider pointing at the extension's provider.
+        let selected_ext = agent_with(&[
+            (
+                "settings.json",
+                json!({
+                    "defaultProvider": "baidu-oneapi",
+                    "extensions": ["/Users/example/pi-oneapi/src/index.ts"]
+                }),
+            ),
+            ("auth.json", json!({})),
+        ]);
+        assert_eq!(
+            probe_dir(selected_ext.path(), &no_env(), Some(&keys)).state,
+            AuthState::Unknown
+        );
+
+        // Builtin-only or disabled extension entries don't count as custom providers.
+        let builtin_only = agent_with(&[
+            (
+                "settings.json",
+                json!({"extensions": ["+builtin:tool-search", "-some-ext"]}),
+            ),
+            ("auth.json", json!({})),
+        ]);
+        assert_eq!(
+            probe_dir(builtin_only.path(), &no_env(), Some(&keys)).state,
+            AuthState::SignedOut
+        );
+        assert!(!keeps(builtin_only.path(), None));
+
+        // Package listed in settings.json.
+        let with_pkg = agent_with(&[
+            ("settings.json", json!({"packages": ["npm:pi-oneapi"]})),
+            ("auth.json", json!({})),
+        ]);
+        assert_eq!(
+            probe_dir(with_pkg.path(), &no_env(), Some(&keys)).state,
+            AuthState::Unknown
+        );
+
+        // Auto-loaded extension under <agent_dir>/extensions/.
+        let auto_ext = agent_with(&[("auth.json", json!({}))]);
+        write(
+            &auto_ext.path().join("extensions/baidu-oneapi/index.ts"),
+            "export default function() {}\n",
+        );
+        assert_eq!(
+            probe_dir(auto_ext.path(), &no_env(), Some(&keys)).state,
+            AuthState::Unknown
+        );
+        assert!(keeps(auto_ext.path(), None));
+
+        // Stored credentials still report SignedIn even when extensions are present.
+        let signed = agent_with(&[
+            (
+                "settings.json",
+                json!({"extensions": ["/Users/example/pi-oneapi/src/index.ts"]}),
+            ),
+            (
+                "auth.json",
+                json!({"openai": {"type": "api_key", "key": "fixture-key"}}),
+            ),
+        ]);
+        assert_eq!(
+            probe_dir(signed.path(), &no_env(), Some(&keys)).state,
+            AuthState::SignedIn
+        );
     }
 
     #[tokio::test]
