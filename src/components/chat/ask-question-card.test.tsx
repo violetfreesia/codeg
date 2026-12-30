@@ -747,4 +747,26 @@ describe("QuestionRequestCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Skip" }))
     expect(onRespond).toHaveBeenCalledWith({ type: "decline" })
   })
+
+  it("wraps question tabs when more than 4 questions are presented", () => {
+    const six: PendingQuestionState = {
+      question_id: "q-six",
+      created_at: "2026-12-30T00:00:00Z",
+      questions: Array.from({ length: 6 }, (_, i) => ({
+        id: `q${i + 1}`,
+        header: `Topic ${i + 1}`,
+        question: `Question ${i + 1}?`,
+        multi_select: false,
+        options: [
+          { label: `Yes ${i + 1}`, description: "Go with it" },
+          { label: `No ${i + 1}`, description: "Skip it" },
+        ],
+      })),
+    }
+    renderCard(six)
+    const tablist = screen.getByRole("tablist")
+    expect(tablist.className).toContain("flex-wrap")
+    expect(screen.getAllByRole("tab")).toHaveLength(6)
+    expect(screen.getByText("0/6")).toBeInTheDocument()
+  })
 })

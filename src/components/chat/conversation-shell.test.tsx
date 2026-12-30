@@ -250,4 +250,17 @@ describe("ConversationShell cards below the transcript", () => {
     )
     expect(screen.getByTestId("question")).toHaveAttribute("data-request", "q")
   })
+
+  it("aligns standard permission approvals to the composer width while leaving trust cards untouched", () => {
+    const first = renderShell({
+      requests: [approval("r1", "tool")] as never,
+    })
+    expect(screen.getByTestId("permission").closest(".chat-content-w")).not.toBeNull()
+    first.unmount()
+
+    renderShell({
+      requests: [approval("t1", "workspace_trust")] as never,
+    })
+    expect(screen.getByTestId("permission").closest(".chat-content-w")).toBeNull()
+  })
 })

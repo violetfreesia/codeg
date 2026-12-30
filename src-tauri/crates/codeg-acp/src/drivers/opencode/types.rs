@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Number, Value};
 
 use crate::driver::McpServer;
+use crate::drivers::{CODEG_MCP_SERVER, CODEG_MCP_TOOL_TIMEOUT_MS};
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -1210,6 +1211,11 @@ pub enum McpServerConfig {
         environment: BTreeMap<String, String>,
         /// Always `false` ([`Self::of`]).
         codemode: bool,
+        /// Per-server timeout in milliseconds when explicitly set (used for
+        /// `codeg-mcp` so interactive `ask_user_question` cards don't hit
+        /// short default MCP tool timeouts).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout: Option<u64>,
     },
     Remote {
         url: String,
@@ -1238,6 +1244,7 @@ impl McpServerConfig {
                     command: std::iter::once(program).chain(args.iter().cloned()).collect(),
                     environment: env.clone(),
                     codemode: false,
+                    timeout: (name == CODEG_MCP_SERVER).then_some(CODEG_MCP_TOOL_TIMEOUT_MS),
                 };
                 (name.as_str(), config)
             }
@@ -2593,6 +2600,7 @@ mod tests {
             json!({
                 "type": "local", "command": ["/opt/codeg-mcp", "--stdio"],
                 "environment": { "TOKEN": "secret-token" }, "codemode": false,
+                "timeout": CODEG_MCP_TOOL_TIMEOUT_MS,
             })
         );
         let printed = format!("{config:?}");

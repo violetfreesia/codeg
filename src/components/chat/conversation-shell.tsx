@@ -28,6 +28,7 @@ import {
   RequestCard,
   type RequestAnswerer,
 } from "@/components/chat/connection-blocking-prompts"
+import { isTrustRequest } from "@/components/chat/trust-card"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import type { AgentRequest } from "@/lib/agent-contract"
 import { blockingPrompts } from "@/lib/blocking-prompts"
@@ -250,6 +251,9 @@ export function ConversationShell({
     [requests, requestConversationId]
   )
   const respond = onRespondRequest ?? noAnswerer
+  const trustPermission = Boolean(
+    prompts?.permission && isTrustRequest(prompts.permission)
+  )
   const freeTextQuestion =
     prompts?.question?.type === "question" &&
     isFreeTextQuestion(prompts.question)
@@ -302,7 +306,7 @@ export function ConversationShell({
       {/* Below the transcript, so outside its image scope: a request or a
           plan names local images the way a reply does, against the same
           folder. */}
-      {prompts?.permission && (
+      {prompts?.permission && trustPermission && (
         <MarkdownImageProvider rootPath={defaultPath ?? null}>
           {card(prompts.permission, prompts.queued)}
         </MarkdownImageProvider>
@@ -310,12 +314,19 @@ export function ConversationShell({
 
       {prompts?.question && freeTextQuestion && card(prompts.question)}
 
-      {/* Composer dock. The question, plan and form cards sit in normal flow
-          just above the feedback list and input — like the approval card — so
-          they shrink the message list instead of covering it, while staying
-          aligned to the input width. Each is keyed on its request, so a new
-          request always mounts a fresh card (in-flight state, feedback). */}
+      {/* Composer dock. The approval, question, plan and form cards sit in
+          normal flow just above the feedback list and input so they shrink the
+          message list instead of covering it, while staying aligned to the
+          input width. Each is keyed on its request, so a new request always
+          mounts a fresh card (in-flight state, feedback). */}
       <div>
+        {prompts?.permission && !trustPermission && (
+          <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
+            <MarkdownImageProvider rootPath={defaultPath ?? null}>
+              {card(prompts.permission, prompts.queued)}
+            </MarkdownImageProvider>
+          </div>
+        )}
         {prompts?.question && !freeTextQuestion && (
           <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
             {card(prompts.question)}

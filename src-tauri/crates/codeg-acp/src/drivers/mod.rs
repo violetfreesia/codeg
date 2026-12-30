@@ -28,6 +28,13 @@ use codex::pool::{CodexPool, PoolConfig};
 /// with this name, and every tool-name check keys on it).
 pub const CODEG_MCP_SERVER: &str = "codeg-mcp";
 
+/// Default per-tool timeout applied to Codeg's own `codeg-mcp` server in
+/// drivers that enforce a short default MCP tool timeout (commonly 60 s).
+/// Long enough for interactive human-in-the-loop tools like
+/// `ask_user_question` (30 minutes) without blocking forever on orphans.
+pub const CODEG_MCP_TOOL_TIMEOUT_SECS: u64 = 1_800;
+pub const CODEG_MCP_TOOL_TIMEOUT_MS: u64 = CODEG_MCP_TOOL_TIMEOUT_SECS * 1_000;
+
 /// codeg-mcp's tools a session may call without an approval card, which each
 /// CLI is told in its own way instead of Codeg answering the request itself
 /// (§3.3, R3): the question tool (its card is the user's consent) and the
