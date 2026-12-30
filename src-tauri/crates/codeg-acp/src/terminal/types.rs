@@ -51,3 +51,36 @@ pub struct TerminalInfo {
     pub id: String,
     pub title: String,
 }
+
+/// Optional run-configuration metadata attached when a terminal is spawned for
+/// a project Run Config, so UI-launched and MCP-launched sessions share one
+/// backend registry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigSpawnMeta {
+    pub config_id: i32,
+    pub folder_id: i32,
+    #[serde(default)]
+    pub root_config_id: Option<i32>,
+    #[serde(default)]
+    pub parent_compound_id: Option<i32>,
+    pub name: String,
+    pub kind: String,
+}
+
+/// Backend record of a run-configuration terminal session (live or completed
+/// with retained scrollback).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigSessionRecord {
+    pub terminal_id: String,
+    pub config_id: i32,
+    pub folder_id: i32,
+    pub root_config_id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_compound_id: Option<i32>,
+    pub name: String,
+    pub kind: String,
+    pub working_dir: String,
+    pub started_at: i64,
+}

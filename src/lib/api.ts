@@ -6881,12 +6881,22 @@ export async function gitReset(
 
 // Terminal commands
 
+export interface RunConfigSpawnMeta {
+  configId: number
+  folderId: number
+  rootConfigId?: number
+  parentCompoundId?: number
+  name: string
+  kind: string
+}
+
 export async function terminalSpawn(
   workingDir: string,
   shell?: string,
   initialCommand?: string,
   terminalId?: string,
-  env?: Record<string, string>
+  env?: Record<string, string>,
+  runConfig?: RunConfigSpawnMeta
 ): Promise<string> {
   return getTransport().call("terminal_spawn", {
     workingDir,
@@ -6894,6 +6904,7 @@ export async function terminalSpawn(
     initialCommand: initialCommand ?? null,
     terminalId: terminalId ?? null,
     env: env ?? null,
+    runConfig: runConfig ?? null,
   })
 }
 

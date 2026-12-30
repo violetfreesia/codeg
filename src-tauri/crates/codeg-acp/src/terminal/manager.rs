@@ -9,7 +9,9 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use super::error::TerminalError;
 #[cfg(target_os = "windows")]
 use super::shell_flavor::ShellFamily;
-use super::types::{TerminalEvent, TerminalInfo, TerminalSnapshot};
+use super::types::{
+    RunConfigSessionRecord, TerminalEvent, TerminalInfo, TerminalSnapshot,
+};
 use super::utf8::decode_available_utf8;
 use crate::browser::service_url::ServiceScanner;
 use crate::browser::services::ServiceWatch;
@@ -86,6 +88,7 @@ pub struct TerminalManager {
     completed: Arc<Mutex<CompletedTerminals>>,
     cancelled_spawns: Arc<Mutex<HashMap<String, Instant>>>,
     spawning: Arc<Mutex<HashMap<String, String>>>,
+    run_sessions: Arc<Mutex<HashMap<String, RunConfigSessionRecord>>>,
 }
 
 /// Kept through the whole spawn call, including its fallible setup steps.
@@ -428,6 +431,7 @@ impl TerminalManager {
             completed: Arc::new(Mutex::new(CompletedTerminals::default())),
             cancelled_spawns: Arc::new(Mutex::new(HashMap::new())),
             spawning: Arc::new(Mutex::new(HashMap::new())),
+            run_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -438,7 +442,82 @@ impl TerminalManager {
             completed: self.completed.clone(),
             cancelled_spawns: self.cancelled_spawns.clone(),
             spawning: self.spawning.clone(),
+            run_sessions: self.run_sessions.clone(),
         }
+    }
+
+    /// Record a run-configuration terminal session (whether started from the UI
+    /// or via the `run_config` MCP tool). Keeps at most 200 completed entries
+    /// so long-running hosts stay bounded.
+    pub fn register_run_session(&self, record: RunConfigSessionRecord) {
+        let mut map = self
+            .run_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.insert(record.terminal_id.clone(), record);
+        if map.len() > 200 {
+            let live_ids: std::collections::HashSet<String> = lock_terminals(&self.terminals)
+                .keys()
+                .cloned()
+                .collect();
+            let mut inactive: Vec<(String, i64)> = map
+                .iter()
+                .filter(|(id, _)| !live_ids.contains(*id))
+                .map(|(id, rec)| (id.clone(), rec.started_at))
+                .collect();
+            inactive.sort_by_key(|(_, ts)| *ts);
+            let excess = map.len().saturating_sub(200);
+            for (id, _) in inactive.into_iter().take(excess) {
+                map.remove(&id);
+            }
+        }
+    }
+
+    /// Return all run-configuration sessions belonging to `folder_id` where
+    /// `config_id` or `root_config_id` matches `config_id`, newest first.
+    pub fn run_sessions_for_config(
+        &self,
+        folder_id: i32,
+        config_id: i32,
+    ) -> Vec<RunConfigSessionRecord> {
+        let map = self
+            .run_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut rows: Vec<RunConfigSessionRecord> = map
+            .values()
+            .filter(|rec| {
+                rec.folder_id == folder_id
+                    && (rec.config_id == config_id || rec.root_config_id == config_id)
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        rows
+    }
+
+    /// Return all run-configuration sessions belonging to `folder_id`, newest first.
+    pub fn run_sessions_for_folder(&self, folder_id: i32) -> Vec<RunConfigSessionRecord> {
+        let map = self
+            .run_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut rows: Vec<RunConfigSessionRecord> = map
+            .values()
+            .filter(|rec| rec.folder_id == folder_id)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        rows
+    }
+
+    /// Forget a run-configuration session record (e.g. when the terminal is
+    /// permanently closed via [`Self::kill`]).
+    pub fn unregister_run_session(&self, terminal_id: &str) {
+        self.run_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(terminal_id);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -727,6 +806,7 @@ impl TerminalManager {
 
     /// Close a terminal: end its process and forget it, final output included.
     pub fn kill(&self, terminal_id: &str) -> Result<(), TerminalError> {
+        self.unregister_run_session(terminal_id);
         self.end(terminal_id, false)
     }
 

@@ -31,6 +31,7 @@ import {
 export interface TerminalTabRunMeta {
   configId: number
   folderId: number
+  rootConfigId?: number
   name: string
   kind: "shell" | "npm" | "compound"
   parentCompoundId?: number
@@ -243,6 +244,7 @@ interface TerminalContextValue {
     command: string
     configId: number
     folderId: number
+    rootConfigId?: number
     workingDir: string
     env?: Record<string, string>
     kind: "shell" | "npm" | "compound"
@@ -534,6 +536,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       command: string
       configId: number
       folderId: number
+      rootConfigId?: number
       workingDir: string
       env?: Record<string, string>
       kind: "shell" | "npm" | "compound"
@@ -559,6 +562,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
           run: {
             configId: opts.configId,
             folderId: opts.folderId || currentFolderId,
+            rootConfigId: opts.rootConfigId,
             name: opts.title,
             kind: opts.kind,
             parentCompoundId: opts.parentCompoundId,
@@ -570,6 +574,89 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     },
     [folderPath, currentFolderId, resolveTerminalShell]
   )
+
+  // Attach tabs for run-configuration terminals started from the backend
+  // (e.g. via the `run_config` MCP tool). Marked `restored: true` so
+  // TerminalView attaches to the already-running PTY instead of spawning a
+  // second copy.
+  useEffect(() => {
+    if (!currentFolderId) return
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    getTransport()
+      .subscribe(
+        "run-configs://session-started",
+        (raw: unknown) => {
+          if (cancelled || !raw || typeof raw !== "object") return
+          const payload = raw as {
+            terminalId?: string
+            configId?: number
+            folderId?: number
+            rootConfigId?: number
+            parentCompoundId?: number | null
+            name?: string
+            kind?: "shell" | "npm" | "compound"
+            workingDir?: string
+            openToolWindow?: boolean
+          }
+          if (
+            !payload.terminalId ||
+            payload.configId == null ||
+            payload.folderId !== currentFolderId
+          ) {
+            return
+          }
+          const terminalId = payload.terminalId
+          const configId = payload.configId
+          const folderId = payload.folderId
+          const name = payload.name || `Run #${configId}`
+          const kind = payload.kind ?? "shell"
+          const workingDir = payload.workingDir || folderPath
+          if (payload.openToolWindow !== false) {
+            setIsOpen(true)
+          }
+          setTabs((prev) => {
+            if (prev.some((t) => t.id === terminalId)) return prev
+            return [
+              ...prev,
+              {
+                id: terminalId,
+                folderId,
+                title: name,
+                workingDir,
+                shell: resolveTerminalShell(),
+                commandId: configId,
+                restored: true,
+                run: {
+                  configId,
+                  folderId,
+                  rootConfigId: payload.rootConfigId ?? configId,
+                  name,
+                  kind,
+                  parentCompoundId: payload.parentCompoundId ?? undefined,
+                },
+              },
+            ]
+          })
+          setActiveTabId(terminalId)
+          setExitedTerminals((prev) => {
+            if (!prev.has(terminalId)) return prev
+            const next = new Set(prev)
+            next.delete(terminalId)
+            return next
+          })
+        }
+      )
+      .then((fn) => {
+        if (cancelled) fn()
+        else unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [currentFolderId, folderPath, resolveTerminalShell])
 
   const createTerminalInDirectory = useCallback(
     async (workingDir: string, title?: string, shell?: string) => {

@@ -63,8 +63,8 @@ use codeg_protocol::acp::delegation::transport::{
     client_create_work_task_round_trip, client_current_session_round_trip,
     client_feedback_round_trip, client_list_assistants_round_trip, client_ping,
     client_result_schema_round_trip, client_resume_task_round_trip, client_round_trip,
-    client_session_round_trip, client_set_session_title_round_trip, client_status_round_trip,
-    client_steer_task_round_trip, client_submit_result_round_trip,
+    client_run_config_round_trip, client_session_round_trip, client_set_session_title_round_trip,
+    client_status_round_trip, client_steer_task_round_trip, client_submit_result_round_trip,
     client_task_complete_round_trip, client_task_progress_round_trip, BrokerAgentOptionsRequest,
     BrokerAskRequest, BrokerBrowserActRequest, BrokerBrowserCaptureRequest,
     BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest,
@@ -75,7 +75,7 @@ use codeg_protocol::acp::delegation::transport::{
     BrokerComputerWindowsRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
     BrokerCurrentSessionRequest, BrokerFeedbackRequest, BrokerListAssistantsRequest,
     BrokerRequest, BrokerResponse, BrokerResultSchemaRequest, BrokerResumeTaskRequest,
-    BrokerSessionRequest, BrokerSetSessionTitleRequest, BrokerStatusRequest,
+    BrokerRunConfigRequest, BrokerSessionRequest, BrokerSetSessionTitleRequest, BrokerStatusRequest,
     BrokerSteerTaskRequest, BrokerSubmitResultRequest, BrokerTaskCompleteRequest,
     BrokerTaskProgressRequest, ThreadReply,
 };
@@ -306,7 +306,9 @@ impl CompanionFeatures {
         match name {
             "check_user_feedback" => self.feedback,
             "ask_user_question" => self.ask,
-            "get_session_info" | "get_current_session" | "set_session_title" => self.sessions,
+            "get_session_info" | "get_current_session" | "set_session_title" | "run_config" => {
+                self.sessions
+            }
             "task_progress" | "task_complete" => self.tasks,
             "submit_result" => self.result,
             "create_automation" => self.automations,
@@ -1525,6 +1527,32 @@ async fn build_tools_call_spawn(
                 render_session_title_update_result,
             )
             .await
+        }
+        "run_config" => {
+            let valid_action = arguments
+                .get("action")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .is_some_and(|a| {
+                    matches!(
+                        a,
+                        "list" | "create" | "update" | "delete" | "start" | "stop" | "restart" | "logs"
+                    )
+                });
+            if !valid_action {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "run_config requires `action` (list | create | update | delete | start | stop | restart | logs)",
+                ));
+            }
+            let req = BrokerRunConfigRequest {
+                token: ctx.token.clone(),
+                input: arguments.clone(),
+            };
+            let round_trip =
+                Box::pin(async move { client_run_config_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_run_config_result).await
         }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
@@ -2793,6 +2821,28 @@ pub fn render_session_title_update_result(outcome: &Value) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": !updated,
+        "structuredContent": outcome.clone(),
+    })
+}
+
+/// Map a `run_config` host outcome into an MCP `tools/call` result.
+pub fn render_run_config_result(outcome: &Value) -> Value {
+    let ok = outcome
+        .get("ok")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let text = if ok {
+        serde_json::to_string_pretty(outcome).unwrap_or_else(|_| outcome.to_string())
+    } else {
+        outcome
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("run_config action failed.")
+            .to_string()
+    };
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": !ok,
         "structuredContent": outcome.clone(),
     })
 }
@@ -6554,6 +6604,7 @@ mod tests {
                 "get_session_info".to_string(),
                 "get_current_session".to_string(),
                 "set_session_title".to_string(),
+                "run_config".to_string(),
             ]
         );
     }
@@ -6626,6 +6677,63 @@ mod tests {
             rendered_err["content"][0]["text"],
             "No session matches id 12."
         );
+    }
+
+    #[tokio::test]
+    async fn run_config_dispatch_validate_and_render() {
+        let list_req = json!({
+            "jsonrpc": "2.0", "id": 37, "method": "tools/call",
+            "params": { "name": "run_config", "arguments": { "action": "list" } }
+        })
+        .to_string();
+        assert!(matches!(
+            dispatch_with_features(SESSIONS_ONLY, &list_req).await,
+            LineAction::Spawn(_)
+        ));
+        let err_off = unwrap_respond(dispatch_for_test(&list_req).await)
+            .error
+            .unwrap();
+        assert_eq!(err_off.code, -32602);
+        assert!(err_off.message.contains("unknown tool"));
+
+        for bad_args in [
+            json!({}),
+            json!({ "action": "" }),
+            json!({ "action": "bogus" }),
+            json!({ "action": 123 }),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 38, "method": "tools/call",
+                "params": { "name": "run_config", "arguments": bad_args }
+            })
+            .to_string();
+            let resp = unwrap_respond(dispatch_with_features(SESSIONS_ONLY, &line).await);
+            let e = resp.error.expect("invalid run_config action must be rejected");
+            assert_eq!(e.code, -32602);
+            assert!(e.message.contains("action"));
+        }
+
+        let rendered_ok = render_run_config_result(&json!({
+            "ok": true,
+            "action": "start",
+            "summary": "Started run configuration.",
+            "terminal_ids": ["term-1"],
+        }));
+        assert_eq!(rendered_ok["isError"], false);
+        assert!(rendered_ok["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Started run configuration."));
+
+        let rendered_err = render_run_config_result(&json!({
+            "ok": false,
+            "error": "No run configuration matches id 99.",
+        }));
+        assert_eq!(rendered_err["isError"], true);
+        assert!(rendered_err["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("No run configuration matches id 99."));
     }
 
     #[tokio::test]

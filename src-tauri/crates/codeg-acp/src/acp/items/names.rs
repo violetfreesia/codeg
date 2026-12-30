@@ -31,6 +31,7 @@ const CODEG_TOOLS: &[&str] = &[
     "get_session_info",
     "get_current_session",
     "set_session_title",
+    "run_config",
     "task_progress",
     "task_complete",
     "create_automation",

@@ -11,7 +11,9 @@ use crate::terminal::error::TerminalError;
 #[cfg(feature = "tauri-runtime")]
 use crate::terminal::manager::{SpawnOptions, TerminalManager};
 #[cfg(feature = "tauri-runtime")]
-use crate::terminal::types::{TerminalInfo, TerminalSnapshot};
+use crate::terminal::types::{
+    RunConfigSessionRecord, RunConfigSpawnMeta, TerminalInfo, TerminalSnapshot,
+};
 #[cfg(feature = "tauri-runtime")]
 use crate::web::event_bridge::EventEmitter;
 
@@ -90,6 +92,7 @@ pub async fn terminal_spawn(
     initial_command: Option<String>,
     terminal_id: Option<String>,
     env: Option<HashMap<String, String>>,
+    run_config: Option<RunConfigSpawnMeta>,
     manager: State<'_, TerminalManager>,
     app_handle: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -110,8 +113,9 @@ pub async fn terminal_spawn(
     let effective_data_dir = crate::paths::resolve_effective_data_dir(&app_data_dir);
 
     let extra_env = merge_extra_env(prepare_credential_env(&effective_data_dir), env);
+    let working_dir_for_meta = working_dir.clone();
 
-    manager.spawn_with_id(
+    let id = manager.spawn_with_id(
         SpawnOptions {
             terminal_id,
             working_dir,
@@ -122,7 +126,23 @@ pub async fn terminal_spawn(
             temp_files: vec![],
         },
         EventEmitter::from_app(&app_handle),
-    )
+    )?;
+
+    if let Some(meta) = run_config {
+        manager.register_run_session(RunConfigSessionRecord {
+            terminal_id: id.clone(),
+            config_id: meta.config_id,
+            folder_id: meta.folder_id,
+            root_config_id: meta.root_config_id.unwrap_or(meta.config_id),
+            parent_compound_id: meta.parent_compound_id,
+            name: meta.name,
+            kind: meta.kind,
+            working_dir: working_dir_for_meta,
+            started_at: chrono::Utc::now().timestamp_millis(),
+        });
+    }
+
+    Ok(id)
 }
 
 #[cfg(feature = "tauri-runtime")]

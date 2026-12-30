@@ -545,4 +545,27 @@ describe("CodegMcpToolCard", () => {
     )
     expect(screen.getByText("Reporting task progress")).toBeInTheDocument()
   })
+
+  it("renders a run_config call with action and target summary", () => {
+    renderWithIntl(
+      <CodegMcpToolCard
+        tool="run_config"
+        input={JSON.stringify({ action: "start", name: "Dev Server" })}
+        output={envelope("Started run configuration.", {
+          action: "start",
+          config_id: 3,
+          name: "Dev Server",
+          terminal_ids: ["term-1"],
+        })}
+        state="output-available"
+      />
+    )
+    expect(
+      screen.getByText("Run config: start · Dev Server")
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByTestId("markdown-response")).toHaveTextContent(
+      "Started run configuration."
+    )
+  })
 })

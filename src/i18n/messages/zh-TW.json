@@ -4266,7 +4266,9 @@
           "needs_review": "待複核",
           "blocked": "受阻",
           "unknown": "未知"
-        }
+        },
+        "runConfig": "執行設定：{detail}",
+        "runConfigNoDetail": "管理執行設定"
       },
       "askQuestionResult": {
         "title": "提問",

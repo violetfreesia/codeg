@@ -138,6 +138,74 @@ export function useRunSessions(
     }
   }, [watchedIds, exitedTerminals])
 
+  // Stay in sync with run-config sessions started/stopped by the backend
+  // (e.g. via the `run_config` MCP tool).
+  useEffect(() => {
+    if (!folderId) return
+    let disposed = false
+    const unlisteners: (() => void)[] = []
+
+    getTransport()
+      .subscribe("run-configs://session-started", (raw: unknown) => {
+        if (disposed || !raw || typeof raw !== "object") return
+        const p = raw as {
+          terminalId?: string
+          configId?: number
+          folderId?: number
+          rootConfigId?: number
+          parentCompoundId?: number | null
+          name?: string
+          kind?: RunConfiguration["kind"]
+          startedAt?: number
+        }
+        if (
+          !p.terminalId ||
+          p.configId == null ||
+          p.folderId !== folderId
+        ) {
+          return
+        }
+        setLink(commandLinkKey(folderId, p.configId), p.terminalId)
+        addSession({
+          terminalId: p.terminalId,
+          configId: p.configId,
+          folderId,
+          name: p.name || `Run #${p.configId}`,
+          kind: p.kind ?? "shell",
+          rootConfigId: p.rootConfigId ?? p.configId,
+          parentCompoundId: p.parentCompoundId ?? undefined,
+          startedAt: p.startedAt ?? Date.now(),
+        })
+      })
+      .then((fn) => {
+        if (disposed) fn()
+        else unlisteners.push(fn)
+      })
+      .catch(() => {})
+
+    getTransport()
+      .subscribe("run-configs://session-stopped", (raw: unknown) => {
+        if (disposed || !raw || typeof raw !== "object") return
+        const p = raw as { folderId?: number; terminalIds?: string[] }
+        if (p.folderId !== folderId || !Array.isArray(p.terminalIds)) return
+        const stopped = new Set(p.terminalIds)
+        const linksNow = useCommandTerminalLinkStore.getState().links
+        for (const [linkKey, tid] of Object.entries(linksNow)) {
+          if (stopped.has(tid)) clearLink(linkKey)
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn()
+        else unlisteners.push(fn)
+      })
+      .catch(() => {})
+
+    return () => {
+      disposed = true
+      for (const fn of unlisteners) fn()
+    }
+  }, [addSession, clearLink, folderId, setLink])
+
   const runningConfigIds = useMemo(() => {
     const ids = new Set<number>()
     if (!folderId) return ids
@@ -244,6 +312,7 @@ export function useRunSessions(
         command,
         configId: cfg.id,
         folderId: folderIdRef.current,
+        rootConfigId,
         workingDir: cwd,
         env: Object.keys(env).length > 0 ? env : undefined,
         kind: cfg.kind,

@@ -86,6 +86,7 @@ export function TerminalPanel({ island = false }: { island?: boolean } = {}) {
             shell={tab.shell}
             initialCommand={tab.initialCommand}
             env={tab.env}
+            runConfig={tab.run}
             attach
             spawnOnMissing={!tab.restored}
             reuseCompleted

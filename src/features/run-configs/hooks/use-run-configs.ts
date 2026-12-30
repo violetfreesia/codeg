@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { bootstrapFolderCommandsFromPackageJson } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { getTransport } from "@/lib/transport"
 import {
   createRunConfig,
   deleteRunConfig,
@@ -158,6 +159,30 @@ export function useRunConfigs(folderId: number, folderPath: string) {
       document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [refresh, refreshGlobal])
+
+  // Refresh immediately when an MCP tool creates/updates/deletes a run config.
+  useEffect(() => {
+    if (!folderId) return
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    getTransport()
+      .subscribe("run-configs://changed", (raw: unknown) => {
+        if (cancelled) return
+        const payload = raw as { folderId?: number } | null
+        if (payload?.folderId == null || payload.folderId === folderId) {
+          void refresh()
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn()
+        else unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [folderId, refresh])
 
   const configs = useMemo(
     () => [...folderConfigs, ...globalConfigs],

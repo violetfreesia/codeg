@@ -58,6 +58,7 @@ pub mod lifecycle;
 pub mod manager;
 pub mod minimax_code;
 pub(crate) mod mirror;
+pub mod run_config_tools;
 pub use codeg_core::acp::model_capacity;
 pub mod native_cli;
 pub mod npm_package;

@@ -210,6 +210,7 @@ fn normalized_family(name: &str) -> Option<ToolCanonical> {
         | "get_session_info"
         | "get_current_session"
         | "set_session_title"
+        | "run_config"
         | "task_progress"
         | "task_complete"
         | "create_automation"
@@ -679,6 +680,7 @@ fn exact_alias(key: &str) -> Option<&'static str> {
         "get_session_info" => "get_session_info",
         "get_current_session" => "get_current_session",
         "set_session_title" => "set_session_title",
+        "run_config" => "run_config",
         "task_progress" => "task_progress",
         "task_complete" => "task_complete",
         "create_automation" => "create_automation",
@@ -709,6 +711,7 @@ const COMPANION_SUFFIXES: &[(&str, &str)] = &[
     ("get_session_info", "get_session_info"),
     ("get_current_session", "get_current_session"),
     ("set_session_title", "set_session_title"),
+    ("run_config", "run_config"),
     ("task_progress", "task_progress"),
     ("task_complete", "task_complete"),
     ("create_automation", "create_automation"),
@@ -1029,6 +1032,7 @@ mod tests {
             "get_session_info",
             "get_current_session",
             "set_session_title",
+            "run_config",
             "task_progress",
             "task_complete",
             "create_automation",

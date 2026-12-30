@@ -4266,7 +4266,9 @@
           "needs_review": "بحاجة إلى مراجعة",
           "blocked": "متوقفة",
           "unknown": "غير معروف"
-        }
+        },
+        "runConfig": "إعداد التشغيل: {detail}",
+        "runConfigNoDetail": "إعداد التشغيل"
       },
       "askQuestionResult": {
         "title": "سؤال",

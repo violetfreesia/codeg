@@ -8,7 +8,9 @@ use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::terminal::{merge_extra_env, prepare_credential_env};
 use crate::terminal::manager::SpawnOptions;
-use crate::terminal::types::{TerminalInfo, TerminalSnapshot};
+use crate::terminal::types::{
+    RunConfigSessionRecord, RunConfigSpawnMeta, TerminalInfo, TerminalSnapshot,
+};
 
 // ---------------------------------------------------------------------------
 // Param structs
@@ -23,6 +25,8 @@ pub struct TerminalSpawnParams {
     pub terminal_id: Option<String>,
     #[serde(default)]
     pub env: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub run_config: Option<RunConfigSpawnMeta>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,7 @@ pub async fn terminal_spawn(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     let extra_env = merge_extra_env(prepare_credential_env(&state.data_dir), params.env);
+    let working_dir_for_meta = params.working_dir.clone();
 
     let id = manager
         .spawn_with_id(
@@ -86,6 +91,20 @@ pub async fn terminal_spawn(
             state.emitter.clone(),
         )
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+
+    if let Some(meta) = params.run_config {
+        manager.register_run_session(RunConfigSessionRecord {
+            terminal_id: id.clone(),
+            config_id: meta.config_id,
+            folder_id: meta.folder_id,
+            root_config_id: meta.root_config_id.unwrap_or(meta.config_id),
+            parent_compound_id: meta.parent_compound_id,
+            name: meta.name,
+            kind: meta.kind,
+            working_dir: working_dir_for_meta,
+            started_at: chrono::Utc::now().timestamp_millis(),
+        });
+    }
 
     Ok(Json(id))
 }

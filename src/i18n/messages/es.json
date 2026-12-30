@@ -4266,7 +4266,9 @@
           "needs_review": "requiere revisión",
           "blocked": "bloqueada",
           "unknown": "desconocido"
-        }
+        },
+        "runConfig": "Configuración de ejecución: {detail}",
+        "runConfigNoDetail": "Configuración de ejecución"
       },
       "askQuestionResult": {
         "title": "Pregunta",
