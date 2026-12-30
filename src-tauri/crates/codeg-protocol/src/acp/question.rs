@@ -9,7 +9,7 @@ use serde_json::Value;
 /// Max questions per `ask_user_question` call. Aligned with `MAX_FORM_QUESTIONS`
 /// so multi-decision interviews fit in one card; the JSON schema advertises the
 /// same `maxItems`.
-pub const MAX_QUESTIONS: usize = 10;
+pub const MAX_QUESTIONS: usize = 15;
 /// Min / max selectable options per question. Fewer than two options is not a
 /// meaningful choice; more than four overwhelms the card. Matches Claude Code.
 pub const MIN_OPTIONS: usize = 2;

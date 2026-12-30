@@ -164,7 +164,7 @@
   },
   {
     "name": "ask_user_question",
-    "description": "Ask 1-10 multiple-choice questions and wait for answers. Only for decisions the request, code and sensible defaults cannot settle. Skip open-ended questions and routine requests to proceed. After trimming, question text, option labels and descriptions allow 4096 characters each. Labels must be unique per question. Put the recommended option first with ' (Recommended)'. Free text is built in, so omit Other. Proceed once answered. Do not call again to confirm.",
+    "description": "Ask 1-15 multiple-choice questions and wait for answers. Only for decisions the request, code and sensible defaults cannot settle. Skip open-ended questions and routine requests to proceed. After trimming, question text, option labels and descriptions allow 4096 characters each. Labels must be unique per question. Put the recommended option first with ' (Recommended)'. Free text is built in, so omit Other. Proceed once answered. Do not call again to confirm.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -174,7 +174,7 @@
         "questions": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 10,
+          "maxItems": 15,
           "items": {
             "type": "object",
             "required": [

@@ -46,7 +46,7 @@ pub use codeg_protocol::acp::question::*;
 /// because `agy acp` advertises no limit to its model: cutting its form at four
 /// would hide choices from the user and report an unseen question to the model
 /// as "User Skipped".
-pub const MAX_FORM_QUESTIONS: usize = 10;
+pub const MAX_FORM_QUESTIONS: usize = 15;
 pub const MAX_FORM_OPTIONS: usize = 20;
 
 /// The pending (awaiting-answer) question set stored on
