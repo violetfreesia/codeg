@@ -3763,7 +3763,8 @@
         "filesSummary": "Fichiers : {count}",
         "moreFiles": "+{count} fichiers supplémentaires",
         "plan": "Plan de travail",
-        "respondFailed": "La réponse n'a pas abouti. Réessayez."
+        "respondFailed": "La réponse n'a pas abouti. Réessayez.",
+        "bypassSandbox": "Hors bac à sable"
       },
       "questionDialog": {
         "title": "L'agent pose une question",

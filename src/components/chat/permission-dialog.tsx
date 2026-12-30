@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import {
   ArrowRightLeft,
@@ -11,12 +11,13 @@ import {
   ListChecks,
   Search,
   ShieldAlert,
+  ShieldOff,
   ShieldQuestion,
-  Terminal,
   Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { UnifiedDiffPreview } from "@/components/diff/unified-diff-preview"
 import { MessageResponse } from "@/components/ai-elements/message"
@@ -265,6 +266,47 @@ function UnknownRequestCard({
   )
 }
 
+/** Whether `target` is a text-entry control where plain letter / digit
+ *  shortcuts must yield to typing. */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true
+  return target.closest('[contenteditable="true"], [role="textbox"]') !== null
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false
+  return /Mac|iPhone|iPad|iPod/i.test(
+    navigator.platform || navigator.userAgent || ""
+  )
+}
+
+/** Tactile keycap hint embedded inside an approval button (`aria-hidden` so
+ *  accessible button names remain exact and uncluttered). */
+function Keycap({
+  children,
+  emphasized = false,
+}: {
+  children: React.ReactNode
+  emphasized?: boolean
+}) {
+  return (
+    <kbd
+      aria-hidden="true"
+      className={cn(
+        "hidden sm:inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium tracking-tight",
+        emphasized
+          ? "bg-primary-foreground/18 text-primary-foreground/90"
+          : "border border-border/70 bg-muted/70 text-muted-foreground"
+      )}
+    >
+      {children}
+    </kbd>
+  )
+}
+
 function ApprovalCard({
   request,
   item,
@@ -282,6 +324,8 @@ function ApprovalCard({
 }) {
   const t = useTranslations("Folder.chat.permissionDialog")
   const tRequests = useTranslations("AgentRequests")
+  const hidden = useOverlayHostHidden()
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const view = useApprovalView(request, agentType)
   const preview = useMemo(
     () => (view.subject === "tool" ? toolPreview(item) : null),
@@ -289,13 +333,167 @@ function ApprovalCard({
   )
   const offerDecline = !hasRejectOption(view)
   const isTool = view.subject === "tool"
+  const isHighRisk = Boolean(
+    preview?.bypassSandbox ||
+      preview?.fileOps.some((op) => op.op === "delete")
+  )
+  const hasStructuredBody = Boolean(
+    view.detail ||
+      view.path ||
+      view.entries.length > 0 ||
+      (preview &&
+        (preview.command ||
+          preview.diff ||
+          preview.fileOps.length > 0 ||
+          preview.paths.length > 0 ||
+          preview.url ||
+          preview.query ||
+          preview.inputFields.length > 0 ||
+          preview.json))
+  )
+
+  // Avoid repeating the raw command string in both the header and the terminal
+  // strip when a concise `toolSummary` is available.
+  const headerTitle =
+    preview?.summary &&
+    preview.command &&
+    view.title.trim() === preview.command.trim()
+      ? preview.summary
+      : view.title
+
+  const actions = useMemo(() => {
+    const list: {
+      key: string
+      label: string
+      description?: string
+      emphasized: boolean
+      isReject: boolean
+      answer: RequestAnswer
+    }[] = view.options.map((option) => ({
+      key: option.optionId,
+      label: option.label,
+      description: option.description ?? undefined,
+      emphasized: option.emphasized,
+      isReject: option.action === "reject",
+      answer: optionAnswer(option.optionId),
+    }))
+    if (offerDecline) {
+      list.push({
+        key: "__decline__",
+        label: tRequests("decline"),
+        emphasized: false,
+        isReject: true,
+        answer: declineAnswer(),
+      })
+    }
+    return list
+  }, [offerDecline, tRequests, view.options])
+
+  const primaryAllowIndex = useMemo(() => {
+    const idx = actions.findIndex((a) => !a.isReject)
+    return idx >= 0 ? idx : actions.length > 0 ? 0 : -1
+  }, [actions])
+
+  const primaryRejectIndex = useMemo(() => {
+    for (let i = actions.length - 1; i >= 0; i -= 1) {
+      if (actions[i].isReject) return i
+    }
+    return -1
+  }, [actions])
+
+  const modEnterLabel = useMemo(
+    () => (isMacPlatform() ? "⌘↵" : "Ctrl↵"),
+    []
+  )
+
+  // Keyboard shortcuts while the card is active, expanded, and idle:
+  // - Cmd/Ctrl+Enter: allow primary action (works even inside composer input)
+  // - Escape: reject / decline
+  // - Outside text inputs: 1-9 picks the matching action, Y allows, N rejects
+  useEffect(() => {
+    if (hidden || collapse.collapsed || answer.sending || actions.length === 0) {
+      return
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return
+      const el = cardRef.current
+      if (el?.closest("[hidden], [inert]")) return
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === "Enter" &&
+        primaryAllowIndex >= 0
+      ) {
+        e.preventDefault()
+        answer.send(actions[primaryAllowIndex].answer)
+        return
+      }
+
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === "Escape" &&
+        primaryRejectIndex >= 0
+      ) {
+        e.preventDefault()
+        answer.send(actions[primaryRejectIndex].answer)
+        return
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) {
+        return
+      }
+
+      if (/^[1-9]$/.test(e.key)) {
+        const index = Number(e.key) - 1
+        if (index < actions.length) {
+          e.preventDefault()
+          answer.send(actions[index].answer)
+        }
+        return
+      }
+
+      const lower = e.key.toLowerCase()
+      if (lower === "y" && primaryAllowIndex >= 0) {
+        e.preventDefault()
+        answer.send(actions[primaryAllowIndex].answer)
+      } else if (lower === "n" && primaryRejectIndex >= 0) {
+        e.preventDefault()
+        answer.send(actions[primaryRejectIndex].answer)
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [
+    actions,
+    answer,
+    collapse.collapsed,
+    hidden,
+    primaryAllowIndex,
+    primaryRejectIndex,
+  ])
+
+  const multiChoice = actions.length > 2
+  const ShieldIcon = isHighRisk ? ShieldOff : ShieldAlert
 
   return (
     <div
+      ref={cardRef}
       role="group"
-      aria-label={view.title}
+      aria-label={headerTitle}
       data-decor-part="notice"
-      className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
+      data-risk={isHighRisk ? "high" : "normal"}
+      className={cn(
+        "relative mx-4 mb-3 overflow-hidden rounded-xl border py-2.5 ps-4 pe-3 shadow-sm before:absolute before:inset-y-0 before:start-0 before:w-[3px]",
+        isHighRisk
+          ? "border-destructive/40 bg-gradient-to-r from-destructive/[0.06] via-card/95 to-card/95 before:bg-destructive"
+          : "border-amber-500/30 bg-gradient-to-r from-amber-500/[0.05] via-card/95 to-card/95 before:bg-amber-500"
+      )}
     >
       <div
         className={
@@ -304,19 +502,37 @@ function ApprovalCard({
             : "flex items-start justify-between gap-2"
         }
       >
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-1.5 text-sm font-medium">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
-            <span className="truncate">{view.title}</span>
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2 text-[13px] leading-snug font-medium text-foreground">
+            <ShieldIcon
+              className={cn(
+                "size-4 shrink-0",
+                isHighRisk ? "text-destructive" : "text-amber-500"
+              )}
+            />
+            <span className="truncate">{headerTitle}</span>
           </div>
-          {!collapse.collapsed && isTool && (
-            <p className="text-xs text-muted-foreground">{t("subtitle")}</p>
+          {!collapse.collapsed && isTool && !hasStructuredBody && (
+            <p className="ps-6 text-xs text-muted-foreground">
+              {t("subtitle")}
+            </p>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <QueuedBadge queued={queued} />
+          {preview?.bypassSandbox && (
+            <Badge
+              variant="outline"
+              className="border-destructive/40 bg-destructive/10 px-1.5 py-0 text-3xs font-medium text-destructive"
+            >
+              {t("bypassSandbox")}
+            </Badge>
+          )}
           {preview && (
-            <Badge variant="outline" className="text-3xs">
+            <Badge
+              variant="outline"
+              className="border-border/70 bg-muted/40 px-1.5 py-0 font-mono text-3xs text-muted-foreground"
+            >
               {preview.canonical === "other"
                 ? preview.name || t("kindFallbackTool")
                 : preview.canonical.replace(/_/g, " ")}
@@ -335,72 +551,82 @@ function ApprovalCard({
         hidden={collapse.collapsed}
         className={APPROVAL_BODY}
       >
-        <div className="mt-3 max-h-[min(36vh,18rem)] space-y-2 overflow-y-auto pr-1">
-          {view.detail && (
-            <div className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs text-foreground/90">
-              <MessageResponse>{view.detail}</MessageResponse>
-            </div>
-          )}
+        {hasStructuredBody && (
+          <div className="mt-2.5 max-h-[min(36vh,18rem)] space-y-2 overflow-y-auto pr-0.5">
+            {view.detail && (
+              <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-2 text-xs text-foreground/90">
+                <MessageResponse>{view.detail}</MessageResponse>
+              </div>
+            )}
 
-          {view.path && (
-            <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span
-                className="break-all font-mono text-foreground/90"
-                dir="ltr"
-              >
-                {view.path}
-              </span>
-            </div>
-          )}
-
-          {view.entries.length > 0 && (
-            <ul className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2">
-              {view.entries.map((entry, index) => (
-                <li
-                  key={`${entry}-${index}`}
-                  className="flex items-start gap-2 text-xs"
+            {view.path && (
+              <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-muted/25 px-2.5 py-2 text-xs">
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span
+                  className="break-all font-mono text-foreground/90"
+                  dir="ltr"
                 >
-                  <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span
-                    className="break-all font-mono text-foreground/90"
-                    dir="ltr"
+                  {view.path}
+                </span>
+              </div>
+            )}
+
+            {view.entries.length > 0 && (
+              <ul className="space-y-1 rounded-lg border border-border/50 bg-muted/25 px-2.5 py-2">
+                {view.entries.map((entry, index) => (
+                  <li
+                    key={`${entry}-${index}`}
+                    className="flex items-start gap-2 text-xs"
                   >
-                    {entry}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
+                    <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span
+                      className="break-all font-mono text-foreground/90"
+                      dir="ltr"
+                    >
+                      {entry}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
 
-          {preview && <ToolPreviewBody preview={preview} />}
-        </div>
+            {preview && <ToolPreviewBody preview={preview} />}
+          </div>
+        )}
 
-        <div className={cn(APPROVAL_OPTIONS, "mt-2")}>
-          {view.options.map((option) => (
-            <Button
-              key={option.optionId}
-              variant={option.emphasized ? "default" : "outline"}
-              className="h-auto min-h-9 max-w-full text-start wrap-anywhere whitespace-pre-wrap"
-              title={option.description ?? undefined}
-              disabled={answer.sending}
-              onClick={() => answer.send(optionAnswer(option.optionId))}
-            >
-              {option.label}
-            </Button>
-          ))}
-          {/* Every card can be declined: when the agent offers no rejection
-              of its own, the card adds one. */}
-          {offerDecline && (
-            <Button
-              variant="outline"
-              className="h-auto min-h-9"
-              disabled={answer.sending}
-              onClick={() => answer.send(declineAnswer())}
-            >
-              {tRequests("decline")}
-            </Button>
-          )}
+        <div className={cn(APPROVAL_OPTIONS, "mt-2.5 items-center")}>
+          {actions.map((action, index) => {
+            const shortcut =
+              index === primaryAllowIndex
+                ? multiChoice
+                  ? `${index + 1} · ${modEnterLabel}`
+                  : modEnterLabel
+                : index === primaryRejectIndex
+                  ? "Esc"
+                  : index < 9
+                    ? String(index + 1)
+                    : null
+            return (
+              <Button
+                key={action.key}
+                variant={action.emphasized ? "default" : "outline"}
+                size="sm"
+                className={cn(
+                  "h-auto min-h-8 max-w-full gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-start wrap-anywhere whitespace-pre-wrap",
+                  action.isReject &&
+                    "hover:border-destructive/50 hover:bg-destructive/5 hover:text-destructive"
+                )}
+                title={action.description}
+                disabled={answer.sending}
+                onClick={() => answer.send(action.answer)}
+              >
+                <span>{action.label}</span>
+                {shortcut && (
+                  <Keycap emphasized={action.emphasized}>{shortcut}</Keycap>
+                )}
+              </Button>
+            )
+          })}
         </div>
         <RespondFailed state={answer.state} />
       </div>
@@ -411,22 +637,22 @@ function ApprovalCard({
 /** The tool call the approval is about: its command, its diff, the page or
  *  search it reaches — else its arguments one by one. */
 function ToolPreviewBody({ preview }: { preview: ToolPreview }) {
-  const t = useTranslations("Folder.chat.permissionDialog")
   const tRequests = useTranslations("AgentRequests")
   return (
     <>
       {preview.command && (
-        <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-          <div className="flex items-center gap-1 text-xs text-muted-foreground">
-            <Terminal className="h-3.5 w-3.5" />
-            <span>{t("command")}</span>
-          </div>
-          <CodeBlock code={preview.command} language="bash" />
+        <div className="overflow-hidden rounded-lg border border-border/60 bg-muted/35">
           {preview.cwd && (
-            <div className="break-all text-xs text-muted-foreground">
-              {t("cwd", { cwd: preview.cwd })}
+            <div className="flex items-center gap-1.5 border-b border-border/40 px-2.5 py-1 text-[11px] text-muted-foreground">
+              <FolderOpen className="size-3 shrink-0 opacity-75" />
+              <span className="truncate font-mono" dir="ltr">
+                {preview.cwd}
+              </span>
             </div>
           )}
+          <div className="p-1.5">
+            <CodeBlock code={preview.command} language="bash" />
+          </div>
         </div>
       )}
 

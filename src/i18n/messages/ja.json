@@ -3763,7 +3763,8 @@
         "filesSummary": "ファイル: {count}",
         "moreFiles": "+{count} 件の追加ファイル",
         "plan": "計画",
-        "respondFailed": "応答できませんでした。もう一度お試しください。"
+        "respondFailed": "応答できませんでした。もう一度お試しください。",
+        "bypassSandbox": "サンドボックス外"
       },
       "questionDialog": {
         "title": "エージェントが質問しています",

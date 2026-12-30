@@ -3763,7 +3763,8 @@
         "filesSummary": "Files: {count}",
         "moreFiles": "+{count} more files",
         "plan": "Plan",
-        "respondFailed": "The answer didn't go through. Try again."
+        "respondFailed": "The answer didn't go through. Try again.",
+        "bypassSandbox": "Outside sandbox"
       },
       "questionDialog": {
         "title": "Agent is asking a question",

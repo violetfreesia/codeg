@@ -3763,7 +3763,8 @@
         "filesSummary": "Arquivos: {count}",
         "moreFiles": "+{count} arquivos a mais",
         "plan": "Plano",
-        "respondFailed": "A resposta não foi enviada. Tente novamente."
+        "respondFailed": "A resposta não foi enviada. Tente novamente.",
+        "bypassSandbox": "Fora da sandbox"
       },
       "questionDialog": {
         "title": "O agente está fazendo uma pergunta",
