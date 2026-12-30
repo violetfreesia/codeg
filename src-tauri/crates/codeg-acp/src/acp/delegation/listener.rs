@@ -1731,14 +1731,14 @@ impl DelegationListener {
             }
         };
         let (agent_type, assistant) = match &asked {
-            DelegationTarget::Agent(agent_type) => (*agent_type, None),
+            DelegationTarget::Agent(instance) => (instance.kind(), None),
             DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
-                Some((agent_type, assistant)) => (agent_type, Some(assistant)),
+                Some((pick, assistant)) => (pick.agent, Some(assistant)),
                 None => return self.agent_options_not_found(uid).await,
             },
             DelegationTarget::Assistant(id) => {
                 match self.broker.resolve_legacy_assistant(*id).await {
-                    Some((agent_type, assistant)) => (agent_type, Some(assistant)),
+                    Some((pick, assistant)) => (pick.agent, Some(assistant)),
                     None => return self.agent_options_not_found(&id.to_string()).await,
                 }
             }
@@ -3964,7 +3964,7 @@ mod tests {
         assert_eq!(resp.outcome["session_id"], 1);
         assert_eq!(resp.outcome["title"], "session 1");
         assert_eq!(resp.outcome["title_locked"], false);
-        assert_eq!(session_info.calls.lock().await.as_slice(), &[(1, 0)]);
+        assert_eq!(session_info.calls.lock().await.as_slice(), &[(1, 0, None)]);
     }
 
     #[tokio::test]

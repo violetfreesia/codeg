@@ -206,9 +206,9 @@ describe("relayProblem", () => {
 
 describe("linkTone", () => {
   it("colours each state", () => {
-    expect(linkTone(link(), account)).toBe("ok")
-    expect(linkTone(link({ state: "connecting" }), account)).toBe("busy")
-    expect(linkTone(link({ enabled: false }), account)).toBe("off")
+    expect(linkTone(link())).toBe("ok")
+    expect(linkTone(link({ state: "connecting" }))).toBe("busy")
+    expect(linkTone(link({ enabled: false }))).toBe("off")
     const rejected = link({
       state: "error",
       error: { code: "key_rejected", message: "" },

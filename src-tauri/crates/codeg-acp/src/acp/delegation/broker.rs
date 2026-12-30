@@ -13454,6 +13454,7 @@ mod tests {
             parent_conversation_id: parent,
             parent_tool_use_id: format!("pt-{call}"),
             delegation_call_id: call.to_string(),
+            overrides: Default::default(),
             assistant: None,
             agent_instance,
         };
@@ -13513,6 +13514,7 @@ mod tests {
             parent_conversation_id: parent,
             parent_tool_use_id: "pt-1".to_string(),
             delegation_call_id: "call-1".to_string(),
+            overrides: Default::default(),
             assistant: None,
             agent_instance: None,
         };
@@ -13889,7 +13891,9 @@ mod tests {
         );
         let key_with = |model: &str| {
             DelegationMatchKey::of(
-                crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Pi),
+                crate::acp::delegation::types::DelegationTarget::Agent(
+                    AgentInstanceId::default_for(AgentType::Pi),
+                ),
                 "review this PR".to_string(),
                 None,
                 &DelegationOverrides {

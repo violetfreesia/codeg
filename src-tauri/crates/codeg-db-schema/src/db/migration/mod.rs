@@ -78,6 +78,7 @@ mod m20261220_000001_device_group;
 mod m20261221_000001_native_push;
 mod m20261222_000001_agent_instances;
 mod m20261222_000002_native_cutover;
+mod m20261224_000001_run_config_settings;
 mod m20261225_000001_conversation_cut_off;
 mod m20261226_000001_sources;
 mod m20261227_000001_conversation_background_work;
@@ -86,7 +87,6 @@ mod m20261229_000002_turn_failed;
 mod m20261229_000003_sent_prompt;
 mod m20261230_000001_conversation_search;
 mod m20261230_000002_left_route;
-mod m20261224_000001_run_config_settings;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -181,6 +181,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261221_000001_native_push::Migration),
             Box::new(m20261222_000001_agent_instances::Migration),
             Box::new(m20261222_000002_native_cutover::Migration),
+            Box::new(m20261224_000001_run_config_settings::Migration),
             Box::new(m20261225_000001_conversation_cut_off::Migration),
             Box::new(m20261226_000001_sources::Migration),
             Box::new(m20261227_000001_conversation_background_work::Migration),
@@ -189,7 +190,6 @@ impl MigratorTrait for Migrator {
             Box::new(m20261229_000003_sent_prompt::Migration),
             Box::new(m20261230_000001_conversation_search::Migration),
             Box::new(m20261230_000002_left_route::Migration),
-            Box::new(m20261224_000001_run_config_settings::Migration),
         ]
     }
 }
@@ -309,6 +309,7 @@ mod tests {
             "m20261221_000001_native_push",
             "m20261222_000001_agent_instances",
             "m20261222_000002_native_cutover",
+            "m20261224_000001_run_config_settings",
             "m20261225_000001_conversation_cut_off",
             "m20261226_000001_sources",
             "m20261227_000001_conversation_background_work",
@@ -317,7 +318,6 @@ mod tests {
             "m20261229_000003_sent_prompt",
             "m20261230_000001_conversation_search",
             "m20261230_000002_left_route",
-            "m20261224_000001_run_config_settings",
         ];
         assert_eq!(names, released);
     }

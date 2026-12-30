@@ -3331,6 +3331,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-account".into(),
                 delegation_call_id: "call-account".into(),
+                overrides: Default::default(),
                 assistant: None,
                 agent_instance: Some("codex@other".parse().unwrap()),
             }),
@@ -3771,6 +3772,7 @@ mod tests {
                 delegation_call_id: "call-selected".into(),
                 overrides: overrides.clone(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -3794,6 +3796,7 @@ mod tests {
                 delegation_call_id: "call-plain".into(),
                 overrides: Default::default(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -6969,6 +6972,7 @@ mod tests {
                 parent_conversation_id: parent,
                 parent_tool_use_id: "toolu-1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: None,
                 agent_instance: None,
             }),

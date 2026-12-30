@@ -87,7 +87,6 @@ vi.mock("@/components/conversations/sidebar-conversation-list", async () => {
       showCompleted?: boolean
       showRecent?: boolean
       showAssistants?: boolean
-      showAssistants?: boolean
       sectionOrder?: readonly string[]
       tagFilter?: TagFilter
     }) => {

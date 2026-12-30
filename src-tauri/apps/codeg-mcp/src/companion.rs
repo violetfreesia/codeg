@@ -1061,22 +1061,30 @@ fn describe_assistants_in_delegate_schema(
             }
         }
         if bots {
-            let mut bot_description = BOT_DESCRIPTION.to_string();
-            if let Some(roster) = roster {
-                bot_description.push_str(&roster_for_schema(roster));
+            if is_delegate {
+                let mut bot_description = BOT_DESCRIPTION.to_string();
+                if let Some(roster) = roster {
+                    bot_description.push_str(&roster_for_schema(roster));
+                }
+                properties.insert(
+                    "bot".to_string(),
+                    json!({ "type": "string", "description": bot_description }),
+                );
+                properties.insert(
+                    "assistant_id".to_string(),
+                    json!({
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": LEGACY_ASSISTANT_ID_DESCRIPTION,
+                    }),
+                );
+            } else {
+                properties.insert("bot".to_string(), json!({ "type": "string" }));
+                properties.insert(
+                    "assistant_id".to_string(),
+                    json!({ "type": "integer", "minimum": 1 }),
+                );
             }
-            properties.insert(
-                "bot".to_string(),
-                json!({ "type": "string", "description": bot_description }),
-            );
-            properties.insert(
-                "assistant_id".to_string(),
-                json!({
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": LEGACY_ASSISTANT_ID_DESCRIPTION,
-                }),
-            );
         } else {
             // A listener from before the owner's assistants: its roster is of
             // its own assistants, by id.

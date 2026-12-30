@@ -950,6 +950,7 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
             parent_conversation_id: id,
             parent_tool_use_id: "toolu_del".into(),
             delegation_call_id: "task-1".into(),
+            overrides: Default::default(),
             assistant: None,
             agent_instance: None,
         }),

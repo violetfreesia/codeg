@@ -9149,6 +9149,8 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                     &self.db,
                     self.data_dir.as_path(),
                     agent_type,
+                    None,
+                    true,
                     working_dir,
                     preferred_config_values,
                 )
@@ -16416,6 +16418,7 @@ mod tests {
             manager: Arc::clone(&manager),
             db: Arc::new(db),
             data_dir: Arc::new(tmp.path().join("data")),
+            options_cache: Default::default(),
         };
 
         let fresh = spawner

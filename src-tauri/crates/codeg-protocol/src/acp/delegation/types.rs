@@ -955,6 +955,7 @@ mod target_tests {
             working_dir: None,
             requested_working_dir: None,
             external_handle: None,
+            overrides: DelegationOverrides::default(),
             assistant: None,
             asked: None,
         }
