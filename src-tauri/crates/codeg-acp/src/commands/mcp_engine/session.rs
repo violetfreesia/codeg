@@ -32,8 +32,10 @@ pub fn servers_for_session(
     env: &AgentEnv,
 ) -> Result<BTreeMap<String, Value>, AppCommandError> {
     let mut out = BTreeMap::new();
-    // A custom agent has no config file codeg knows; pi-acp drops what it is
-    // sent, and scanning the pi extension's file must not change that.
+    // A custom agent has no config file codeg knows. pi reads its own
+    // `<agent-dir>/mcp.json` — the file the page writes — so those entries must
+    // not ALSO travel over the wire: the driver injects only the codeg-mcp
+    // companion, which has no file pi could read.
     let Some(app) = app_of(agent_type).filter(|app| *app != McpAppType::Pi) else {
         return Ok(out);
     };

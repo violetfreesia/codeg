@@ -191,7 +191,8 @@ describe("one agent, one server", () => {
           listed.rules
         )
       )
-    expect(switched("pi")).toEqual({ checked: false, action: null })
+    // Pi's file is the page's to write now, so its switch turns it on.
+    expect(switched("pi")).toEqual({ checked: false, action: { kind: "enable" } })
     expect(switched("open_claw")).toEqual({ checked: true, action: null })
   })
 
