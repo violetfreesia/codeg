@@ -1079,6 +1079,9 @@ mod tauri_app {
                 tauri::async_runtime::block_on(network::proxy::init_proxy_from_db(&db.conn));
                 // The usage-limit switches hold from the first session on.
                 tauri::async_runtime::block_on(crate::usage_limits::service::init(&db.conn));
+                crate::usage_limits::service::set_emitter(
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                );
 
                 // Agent readiness (mirrored in `bin/codeg_server.rs`): the
                 // compatibility manifest is read from its cache once and

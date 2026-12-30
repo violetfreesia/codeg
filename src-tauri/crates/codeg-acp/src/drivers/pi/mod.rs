@@ -267,6 +267,7 @@ impl Live {
 struct Shared {
     fence: Fence,
     ctx: DriverContext,
+    instance: codeg_protocol::agent::AgentInstanceId,
     binding: CredentialBinding,
     state: Mutex<State>,
     /// Notified after every delivery: a call waiting on the state
@@ -912,6 +913,7 @@ impl PiDriver {
         let shared = Arc::new(Shared {
             fence: self.fence,
             ctx: self.ctx.clone(),
+            instance: self.launch.instance.clone(),
             binding,
             state: Mutex::new(state),
             changed: Notify::new(),
@@ -1941,6 +1943,9 @@ async fn handle_event(shared: &Arc<Shared>, transport: &Arc<Transport>, event: V
                 Incoming::Notice { severity, text } => {
                     effects.push(shared.notice(state, severity, text, None));
                 }
+                Incoming::QuotaStatus { status } => {
+                    dialog = Some(Incoming::QuotaStatus { status });
+                }
                 Incoming::Open { request, .. } if state.is_stopping(turn_id.as_ref()) => {
                     let id = request.request_id.as_str();
                     state.dialogs.expire(id);
@@ -1990,6 +1995,14 @@ async fn handle_event(shared: &Arc<Shared>, transport: &Arc<Transport>, event: V
         }) => open_dialog(shared, transport, request, timeout).await,
         Some(Incoming::Refuse { frame }) => {
             let _ = transport.write(&frame).await;
+        }
+        Some(Incoming::QuotaStatus { status }) => {
+            crate::usage_limits::observe_acp_quota(
+                AgentType::Pi,
+                Some(shared.instance.clone()),
+                &status,
+                None,
+            );
         }
         _ => {}
     }

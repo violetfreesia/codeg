@@ -79,6 +79,10 @@ impl Method {
     }
 }
 
+/// Status key used by Pi extensions (such as `pi-oneapi`) to push generic
+/// quota snapshots in RPC mode via `ctx.ui.setStatus`.
+pub const QUOTA_STATUS_KEY: &str = "acp:quota";
+
 /// Methods that wait for nothing and show nothing in Codeg.
 const IGNORED: [&str; 4] = ["setStatus", "setWidget", "setTitle", "set_editor_text"];
 
@@ -108,6 +112,8 @@ pub enum Incoming {
         severity: NoticeSeverity,
         text: String,
     },
+    /// A generic quota snapshot pushed via `setStatus("acp:quota", "<json>")`.
+    QuotaStatus { status: Value },
     /// Answer `frame` at once (an unknown method).
     Refuse { frame: Value },
     /// Nothing to do.
@@ -212,6 +218,14 @@ impl Dialogs {
             };
             let text = str_of(frame, "message").unwrap_or_default().to_owned();
             return Incoming::Notice { severity, text };
+        }
+        if name == "setStatus" && str_of(frame, "statusKey") == Some(QUOTA_STATUS_KEY) {
+            if let Some(raw) = str_of(frame, "statusText") {
+                if let Ok(status) = serde_json::from_str::<Value>(raw) {
+                    return Incoming::QuotaStatus { status };
+                }
+            }
+            return Incoming::Ignore;
         }
         if IGNORED.contains(&name) {
             tracing::debug!(
@@ -1033,5 +1047,44 @@ mod tests {
         open(&mut dialogs, json!({"id": "a", "method": "input", "title": "?"}));
         assert_eq!(dialogs.drain(), ["a", "b"]);
         assert!(!dialogs.is_open("a"));
+    }
+
+    #[test]
+    fn acp_quota_set_status_emits_quota_status_and_other_status_stays_ignored() {
+        let mut dialogs = Dialogs::new(FENCE);
+        let payload = json!({
+            "pools": [{
+                "poolId": "monthly",
+                "meters": [{"meterId": "monthly", "usedPercent": 42.5}]
+            }],
+            "accountLabel": "alice",
+        });
+        let quota_frame = json!({
+            "id": "s1",
+            "method": "setStatus",
+            "statusKey": QUOTA_STATUS_KEY,
+            "statusText": payload.to_string(),
+        });
+        match dialogs.on_request(&quota_frame, None) {
+            Incoming::QuotaStatus { status } => assert_eq!(status, payload),
+            other => panic!("expected QuotaStatus, got {other:?}"),
+        }
+
+        // Non-JSON payload on acp:quota and other status keys stay ignored.
+        let bad_json = json!({
+            "id": "s2",
+            "method": "setStatus",
+            "statusKey": QUOTA_STATUS_KEY,
+            "statusText": "not json",
+        });
+        assert!(matches!(dialogs.on_request(&bad_json, None), Incoming::Ignore));
+
+        let other_key = json!({
+            "id": "s3",
+            "method": "setStatus",
+            "statusKey": "busy",
+            "statusText": "working",
+        });
+        assert!(matches!(dialogs.on_request(&other_key, None), Incoming::Ignore));
     }
 }
