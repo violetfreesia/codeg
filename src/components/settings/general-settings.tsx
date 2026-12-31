@@ -48,6 +48,7 @@ import { ConversationSearchSetting } from "@/components/settings/conversation-se
 import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
 import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
+import { PromptingSendBehaviorSettingsSection } from "@/components/settings/prompting-send-behavior-settings"
 import { WindowAttentionSettingsSection } from "@/components/settings/window-attention-settings"
 import { ExperimentalSettingsSection } from "@/components/extensions/experimental-settings-section"
 
@@ -520,6 +521,8 @@ export function GeneralSettings() {
         )}
 
         <MentionPanelSettingsSection />
+
+        <PromptingSendBehaviorSettingsSection />
 
         <ConversationSearchSetting />
 

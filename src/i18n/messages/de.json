@@ -1865,6 +1865,12 @@
     "moveTab": "„{name}“ verschieben: ziehen oder die Pfeiltasten nach oben und unten drücken",
     "showTab": "Tab „{name}“ anzeigen"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "Standardverhalten beim Senden während der Antwort",
+    "description": "Wähle aus, was standardmäßig passiert, wenn du eine Nachricht sendest, während der Agent noch antwortet. Falls die aktuelle Sitzung kein Einfügen unterstützt, wird automatisch die Warteschlange verwendet.",
+    "queue": "Zur Warteschlange hinzufügen",
+    "steer": "In Unterhaltung einfügen"
+  },
   "CollaborationSettings": {
     "sectionTitle": "Zusammenarbeit",
     "sectionDescription": "Wie Agenten zusammenarbeiten und auf welche codeg-eigenen Werkzeuge sie innerhalb einer Unterhaltung zugreifen dürfen."

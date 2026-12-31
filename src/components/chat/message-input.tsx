@@ -15,9 +15,7 @@ import { Button } from "@/components/ui/button"
 import {
   BookOpenText,
   Check,
-  ChevronUp,
   ClipboardPaste,
-  Clock,
   Copy,
   MessageSquareText,
   Scissors,
@@ -25,14 +23,7 @@ import {
   Square,
   TextSelect,
   X,
-  Zap,
 } from "lucide-react"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -57,6 +48,7 @@ import {
 } from "@/lib/extensions/acp-compat"
 import { subscribeComposerDraft } from "@/lib/extensions/composer-draft"
 import { buildSteerPayload } from "@/lib/prompt-draft"
+import { usePromptingSendBehavior } from "@/lib/prompting-send-behavior"
 import {
   stepComposerHistory,
   type HistoryDirection,
@@ -2280,38 +2272,6 @@ export function MessageInput({
     effectiveDraftStorageKey,
     resetComposer,
   ])
-  // How a message goes out that waited for something to run on is settled by
-  // then, not as it was pressed.
-  const currentSendRef = useRef<() => void>(() => {})
-  const handleSend = useCallback(() => {
-    if (sendHeld) {
-      if (!hasSendableContent) return
-      sendHeld(() => currentSendRef.current())
-      return
-    }
-    if (!canSend) return
-    if (onAttachmentsHeld && !isEditingQueueItem) {
-      const blocks = buildDraft()?.blocks ?? []
-      if (blocks.some(({ type }) => !PLAIN_BLOCKS.includes(type))) {
-        onAttachmentsHeld(() => currentSendRef.current())
-        return
-      }
-    }
-    sendAfterDictation(sendDraft)
-  }, [
-    sendHeld,
-    hasSendableContent,
-    canSend,
-    onAttachmentsHeld,
-    isEditingQueueItem,
-    buildDraft,
-    sendAfterDictation,
-    sendDraft,
-  ])
-  useLayoutEffect(() => {
-    currentSendRef.current = handleSend
-  }, [handleSend])
-
   // Mid-turn send over the session's live-feedback channel: a native push
   // inserts into the running turn; a pull-tool session records a waiting note
   // the agent reads on its next check (the copy is keyed on `steerChannel` so
@@ -2328,6 +2288,12 @@ export function MessageInput({
   // pull session goes to the queue whole. Unsettled uploads are gated here
   // exactly like `handleSend` (no server-side uri to hydrate from yet), since
   // the enqueue fallback below bypasses its gate.
+  const promptingSendBehavior = usePromptingSendBehavior()
+  const shouldSteerOnSend =
+    isPrompting &&
+    !isEditingQueueItem &&
+    promptingSendBehavior === "steer" &&
+    Boolean(onSteer)
   const [steering, setSteering] = useState(false)
   const steerDraft = useCallback(async () => {
     if (!onSteer) return
@@ -2427,6 +2393,44 @@ export function MessageInput({
       toast.info(tNote("turnEnded"))
     })
   }, [steering, linkDown, sendAfterDictation, steerDraft, tNote])
+
+  // How a message goes out that waited for something to run on is settled by
+  // then, not as it was pressed.
+  const currentSendRef = useRef<() => void>(() => {})
+  const handleSend = useCallback(() => {
+    if (sendHeld) {
+      if (!hasSendableContent) return
+      sendHeld(() => currentSendRef.current())
+      return
+    }
+    if (!canSend) return
+    if (onAttachmentsHeld && !isEditingQueueItem) {
+      const blocks = buildDraft()?.blocks ?? []
+      if (blocks.some(({ type }) => !PLAIN_BLOCKS.includes(type))) {
+        onAttachmentsHeld(() => currentSendRef.current())
+        return
+      }
+    }
+    if (shouldSteerOnSend) {
+      handleSteerClick()
+      return
+    }
+    sendAfterDictation(sendDraft)
+  }, [
+    sendHeld,
+    hasSendableContent,
+    canSend,
+    onAttachmentsHeld,
+    isEditingQueueItem,
+    buildDraft,
+    shouldSteerOnSend,
+    handleSteerClick,
+    sendAfterDictation,
+    sendDraft,
+  ])
+  useLayoutEffect(() => {
+    currentSendRef.current = handleSend
+  }, [handleSend])
 
   // Navigation/confirm/escape keys for the `/` (commands) and `$` (Codex skills)
   // runtime menu, routed from inside the editor (RichComposer.onExternalMenuKeyDown)
@@ -2621,6 +2625,9 @@ export function MessageInput({
   const keepCaret = dictating
     ? (event: React.MouseEvent) => event.preventDefault()
     : undefined
+  const promptingSendLabel = shouldSteerOnSend
+    ? t(steerChannel === "pull" ? "steerAsNote" : "steerIntoTurn")
+    : t("queueMessage")
   // With the microphone there, an empty box has nothing to send and no send
   // button, which could only be disabled: the microphone has its place.
   const actionButtons = isEditingQueueItem ? (
@@ -2646,15 +2653,7 @@ export function MessageInput({
       </Button>
     </div>
   ) : isPrompting && onCancel ? (
-    onSteer && onEnqueue && hasSendableContent ? (
-      // Sessions with a working live-feedback channel surface the mid-turn
-      // actions that already exist but were keyboard-only/invisible: the
-      // primary half of the split queues the draft (what Enter has always
-      // done here), the dropdown sends it over the channel — a native push
-      // inserts into the RUNNING turn, a pull-tool session records a waiting
-      // note for the agent's next check (label keyed on `steerChannel`).
-      // Without `onSteer` this branch stays pixel-identical to the
-      // historical Stop-only form below.
+    (onEnqueue || onSteer) && hasSendableContent ? (
       <div className="flex items-center gap-1">
         <Button
           onClick={onCancel}
@@ -2666,48 +2665,17 @@ export function MessageInput({
         >
           <Square className="size-4" />
         </Button>
-        <div className="flex items-center">
-          <Button
-            onMouseDown={keepCaret}
-            onClick={handleSend}
-            disabled={steering || linkDown || sendPending}
-            size="icon"
-            className="h-8 w-8 rounded-r-none"
-            title={t("queueMessage")}
-          >
-            <Send className="size-4" />
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                disabled={steering || linkDown || sendPending}
-                size="icon"
-                className="h-8 w-5 rounded-l-none border-l border-primary-foreground/20"
-                aria-label={t(
-                  steerChannel === "pull" ? "steerAsNote" : "steerIntoTurn"
-                )}
-              >
-                <ChevronUp className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" side="top">
-              <DropdownMenuItem
-                onSelect={handleSteerClick}
-                disabled={steering || linkDown || sendPending}
-              >
-                {/* Icon carries the same promise as the label: the bolt is
-                    the instant insert, the clock is the note that waits —
-                    the very glyph the notes strip uses for `pending`. */}
-                {steerChannel === "pull" ? (
-                  <Clock className="h-4 w-4" />
-                ) : (
-                  <Zap className="h-4 w-4" />
-                )}
-                {t(steerChannel === "pull" ? "steerAsNote" : "steerIntoTurn")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+        <Button
+          onMouseDown={keepCaret}
+          onClick={handleSend}
+          disabled={steering || linkDown || sendPending}
+          size="icon"
+          className="h-8 w-8"
+          title={promptingSendLabel}
+          aria-label={promptingSendLabel}
+        >
+          <Send className="size-4" />
+        </Button>
       </div>
     ) : (
       <Button

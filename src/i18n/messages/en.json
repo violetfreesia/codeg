@@ -1865,6 +1865,12 @@
     "moveTab": "Move “{name}”: drag, or press the up and down arrow keys",
     "showTab": "Show the “{name}” tab"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "Send Behavior While Agent Is Responding",
+    "description": "Choose what happens by default when you send a message while the agent is still processing. Falls back to adding to queue if the current session does not support inserting into the active turn.",
+    "queue": "Add to queue",
+    "steer": "Insert into conversation"
+  },
   "CollaborationSettings": {
     "sectionTitle": "Collaboration",
     "sectionDescription": "How agents work with each other, and which of codeg's own tools they can reach from inside a conversation."

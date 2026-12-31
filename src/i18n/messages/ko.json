@@ -1865,6 +1865,12 @@
     "moveTab": "“{name}” 이동: 드래그하거나 위/아래 화살표 키를 누르세요",
     "showTab": "“{name}” 탭 표시"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "에이전트 처리 중 메시지 전송 기본 동작",
+    "description": "에이전트가 응답하는 동안 메시지를 보낼 때의 기본 동작을 선택합니다. 현재 세션이 대화 삽입을 지원하지 않으면 자동으로 대기열에 추가됩니다.",
+    "queue": "대기열에 추가",
+    "steer": "대화에 삽입"
+  },
   "CollaborationSettings": {
     "sectionTitle": "협업",
     "sectionDescription": "에이전트끼리 어떻게 협업하는지와, 대화 안에서 사용할 수 있는 codeg 자체 도구의 범위를 설정합니다."

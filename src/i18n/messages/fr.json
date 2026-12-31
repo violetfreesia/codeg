@@ -1865,6 +1865,12 @@
     "moveTab": "Déplacer « {name} » : faites glisser ou appuyez sur les flèches haut et bas",
     "showTab": "Afficher l'onglet « {name} »"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "Comportement par défaut lors de l'envoi pendant une réponse",
+    "description": "Choisissez l'action par défaut lorsque vous envoyez un message pendant que l'agent répond. Si la session actuelle ne prend pas en charge l'insertion, le message est automatiquement ajouté à la file d'attente.",
+    "queue": "Ajouter à la file d'attente",
+    "steer": "Insérer dans la conversation"
+  },
   "CollaborationSettings": {
     "sectionTitle": "Collaboration",
     "sectionDescription": "Comment les agents collaborent entre eux et quels outils propres à codeg ils peuvent utiliser au sein d’une conversation."

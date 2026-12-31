@@ -35,6 +35,10 @@ import {
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
 import {
+  resetPromptingSendBehaviorCacheForTests,
+  savePromptingSendBehavior,
+} from "@/lib/prompting-send-behavior"
+import {
   emitAttachFileToSession,
   emitAttachPageToSession,
   emitAttachSessionToSession,
@@ -2852,6 +2856,8 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     cleanup()
     composerHandle.current = null
     attachmentsOverride.current = null
+    localStorage.clear()
+    resetPromptingSendBehaviorCacheForTests()
     vi.clearAllMocks()
   })
 
@@ -2887,30 +2893,48 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     })
   }
 
-  it("keeps the historical Stop-only form when onSteer is absent", async () => {
-    const editor = await mountPrompting()
-    typeDraft(editor, "draft text")
-    // Stop is there; none of the split-button chrome is.
+  it("shows a single send button next to Stop once there is content and defaults to queueing", async () => {
+    const user = userEvent.setup()
+    const onEnqueue = vi.fn()
+    const onSteer = vi.fn()
+    const editor = await mountPrompting({ onEnqueue, onSteer })
+    // Empty draft: nothing to queue or steer — Stop-only.
     expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
     expect(screen.queryByTitle(MI.queueMessage)).toBeNull()
     expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
-  })
-
-  it("shows the queue/steer split next to Stop once there is content", async () => {
-    const editor = await mountPrompting({ onSteer: vi.fn() })
-    // Empty draft: nothing to queue or steer — still Stop-only.
-    expect(screen.queryByTitle(MI.queueMessage)).toBeNull()
 
     typeDraft(editor, "go left")
     await waitFor(() =>
       expect(screen.getByTitle(MI.queueMessage)).toBeInTheDocument()
     )
-    expect(screen.getByLabelText(MI.steerIntoTurn)).toBeInTheDocument()
+    // No split chevron dropdown trigger — just a single send button.
+    expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
     expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
+
+    await user.click(screen.getByTitle(MI.queueMessage))
+    expect(onEnqueue).toHaveBeenCalledTimes(1)
+    expect(onSteer).not.toHaveBeenCalled()
   })
 
-  it("steers the draft text and clears the composer on success", async () => {
+  it("falls back to queueing when steer is configured but onSteer is absent", async () => {
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
+    const onEnqueue = vi.fn()
+    const editor = await mountPrompting({ onEnqueue })
+    typeDraft(editor, "draft text")
+    await waitFor(() =>
+      expect(screen.getByTitle(MI.queueMessage)).toBeInTheDocument()
+    )
+    expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
+    expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
+
+    await user.click(screen.getByTitle(MI.queueMessage))
+    expect(onEnqueue).toHaveBeenCalledTimes(1)
+  })
+
+  it("steers the draft text and clears the composer on success when configured to steer", async () => {
+    const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     let resolveSteer: () => void = () => {}
     const onSteer = vi.fn(
       () =>
@@ -2925,10 +2949,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    const item = await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-    // The glyph promises what the label does — the bolt is the instant insert.
-    expect(item.querySelector(".lucide-zap")).not.toBeNull()
-    await user.click(item)
     // A plain-text draft steers as text alone — no blocks payload.
     await waitFor(() =>
       expect(onSteer).toHaveBeenCalledWith("go left", undefined)
@@ -2939,11 +2959,13 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     await act(async () => {
       resolveSteer()
     })
-    // Confirmed: the composer clears (the split collapses back to Stop-only).
+    // Confirmed: the composer clears (collapses back to Stop-only).
     await waitFor(() =>
       expect(serializeDocToText(editor.state.doc)).not.toContain("go left")
     )
-    await waitFor(() => expect(screen.queryByTitle(MI.queueMessage)).toBeNull())
+    await waitFor(() =>
+      expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
+    )
   })
 
   it.each([
@@ -2955,6 +2977,7 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     "preserves edits during a %s steer (turn ended: %s)",
     async (steerChannel, turnEnded) => {
       const user = userEvent.setup()
+      savePromptingSendBehavior("steer")
       const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
       vi.mocked(isNoActiveTurnRejection).mockReturnValue(turnEnded)
       let finish: () => void = () => {}
@@ -2975,20 +2998,17 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
       const label =
         steerChannel === "native" ? MI.steerIntoTurn : MI.steerAsNote
       await user.click(screen.getByLabelText(label))
-      await user.click(await screen.findByRole("menuitem", { name: label }))
       // The steer really started, with the draft as it was at the click, and
       // is still in flight while the user edits. Without this the edit below
       // would survive trivially if the click never reached `onSteer`.
       await waitFor(() =>
         expect(onSteer).toHaveBeenCalledWith("original instruction", undefined)
       )
-      expect(screen.getByTitle(MI.queueMessage)).toBeDisabled()
+      expect(screen.getByLabelText(label)).toBeDisabled()
       typeDraft(editor, " additional instruction")
       await act(async () => finish())
-      // …and it settled: the handler's `finally` re-enables the split.
-      await waitFor(() =>
-        expect(screen.getByTitle(MI.queueMessage)).toBeEnabled()
-      )
+      // …and it settled: the handler's `finally` re-enables the button.
+      await waitFor(() => expect(screen.getByLabelText(label)).toBeEnabled())
       expect(serializeDocToText(editor.state.doc)).toContain(
         "additional instruction"
       )
@@ -2998,6 +3018,7 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
 
   it("leaves the text where it was typed when the turn is over", async () => {
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
     vi.mocked(isNoActiveTurnRejection).mockReturnValue(true)
     const onSteer = vi.fn().mockRejectedValue(new Error("no active turn"))
@@ -3009,9 +3030,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-    )
 
     await waitFor(() =>
       expect(vi.mocked(toast.info)).toHaveBeenCalledWith(
@@ -3025,6 +3043,7 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
 
   it("keeps the draft on a non-turn-end failure", async () => {
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
     vi.mocked(isNoActiveTurnRejection).mockReturnValue(false)
     const onSteer = vi.fn().mockRejectedValue(new Error("boom"))
@@ -3036,9 +3055,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-    )
 
     await waitFor(() => expect(onSteer).toHaveBeenCalled())
     // Real failure: nothing queued, draft intact for retry.
@@ -3047,10 +3063,8 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
   })
 
   it("labels the mid-turn action honestly on the pull channel", async () => {
-    // A pull-tool session gets the same split, but its action must never
-    // promise an instant insert: the note is recorded as waiting and read on
-    // the agent's next check, so the copy says exactly that.
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const onSteer = vi.fn().mockResolvedValue(undefined)
     const editor = await mountPrompting({ onSteer, steerChannel: "pull" })
     typeDraft(editor, "check the tests")
@@ -3059,16 +3073,7 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
     expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
 
-    // The action itself rides the same steer path — only the copy differs.
     await user.click(screen.getByLabelText(MI.steerAsNote))
-    const pullItem = await screen.findByRole("menuitem", {
-      name: MI.steerAsNote,
-    })
-    // ...and so does the glyph: the notes strip's waiting clock, never the
-    // instant-insert bolt.
-    expect(pullItem.querySelector(".lucide-clock")).not.toBeNull()
-    expect(pullItem.querySelector(".lucide-zap")).toBeNull()
-    await user.click(pullItem)
     await waitFor(() =>
       expect(onSteer).toHaveBeenCalledWith("check the tests", undefined)
     )
@@ -3094,11 +3099,8 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
   }
 
   it("steers a draft with an image attachment, blocks included", async () => {
-    // The whole point of block steering: the entry stays enabled with an
-    // image staged, and the handler ships the SAME block list a normal send
-    // would build — text prose plus the attachment — with the prose as the
-    // recorded note.
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     attachmentsOverride.current = {
       attachments: [stagedImage],
       imagePromptBlocks: () => [stagedImageBlock],
@@ -3111,18 +3113,12 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    const item = await screen.findByRole("menuitem", {
-      name: MI.steerIntoTurn,
-    })
-    expect(item).not.toHaveAttribute("aria-disabled", "true")
-    await user.click(item)
     await waitFor(() =>
       expect(onSteer).toHaveBeenCalledWith("match this mock", [
         { type: "text", text: "match this mock" },
         stagedImageBlock,
       ])
     )
-    // Confirmed: the draft clears like any successful steer.
     await waitFor(() =>
       expect(serializeDocToText(editor.state.doc)).not.toContain(
         "match this mock"
@@ -3131,8 +3127,7 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
   })
 
   it("defaults to the pull copy when no channel is declared", async () => {
-    // The weaker promise is the default: a call site that wires `onSteer` but
-    // forgets `steerChannel` must understate delivery, never claim an insert.
+    savePromptingSendBehavior("steer")
     const editor = await mountPrompting({
       onSteer: vi.fn(),
       steerChannel: undefined,
@@ -3142,23 +3137,11 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
       expect(screen.getByLabelText(MI.steerAsNote)).toBeInTheDocument()
     )
     expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
-    // The menu item, not just the trigger: they read from `steerChannel`
-    // independently, so a default that leaked into only one of them would
-    // still promise an insert somewhere.
-    await userEvent.setup().click(screen.getByLabelText(MI.steerAsNote))
-    expect(
-      await screen.findByRole("menuitem", { name: MI.steerAsNote })
-    ).toBeInTheDocument()
-    expect(
-      screen.queryByRole("menuitem", { name: MI.steerIntoTurn })
-    ).toBeNull()
   })
 
   it("names the note, not an insert, when a pull send fails", async () => {
-    // The failure toast is the last place the pull channel could overpromise:
-    // "couldn't insert into the current turn" would describe a delivery this
-    // session never attempted.
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
     vi.mocked(isNoActiveTurnRejection).mockReturnValue(false)
     const onSteer = vi.fn().mockRejectedValue(new Error("boom"))
@@ -3169,9 +3152,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerAsNote))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerAsNote })
-    )
 
     await waitFor(() =>
       expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
@@ -3179,18 +3159,13 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
         expect.anything()
       )
     )
-    // Exactly one toast: raising the insert copy alongside the note copy is
-    // the same overpromise, just louder.
     expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1)
-    // Same draft policy as native: a real failure keeps the text for retry.
     expect(serializeDocToText(editor.state.doc)).toContain("keep me")
   })
 
   it("steers an image-only draft with the attachment summary as the note", async () => {
-    // No prose to record, so the note falls back to the draft's display text
-    // (what the queue chip would have shown) while the wire still carries the
-    // real image block.
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     attachmentsOverride.current = {
       attachments: [stagedImage],
       imagePromptBlocks: () => [stagedImageBlock],
@@ -3202,9 +3177,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-    )
     await waitFor(() =>
       expect(onSteer).toHaveBeenCalledWith("Attached 1 attachment", [
         stagedImageBlock,
@@ -3213,10 +3185,8 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
   })
 
   it("blocks steering while an image upload is still settling", async () => {
-    // Same guard as a plain send: an unsettled upload has no server-side uri
-    // to hydrate from. The gate must be its own honest toast — the enqueue
-    // fallback would otherwise ship a bytes-less marker block.
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const { toast } = await import("sonner")
     attachmentsOverride.current = {
       attachments: [{ ...stagedImage, uploading: true }],
@@ -3231,23 +3201,16 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-    )
     expect(onSteer).not.toHaveBeenCalled()
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
       enMessages.Folder.chat.messageInput.attachUploadInProgress
     )
-    // Draft and attachment stay put for the retry.
     expect(serializeDocToText(editor.state.doc)).toContain("wait for it")
   })
 
   it("queues the attachment too when the blocks steer is rejected", async () => {
-    // The load-bearing half of "attachments are never silently dropped": the
-    // backend rejects a blocks-bearing note on the pull path with
-    // NoActiveTurn, and this fallback has to re-route the WHOLE draft — image
-    // included — not just the prose.
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
     vi.mocked(isNoActiveTurnRejection).mockReturnValue(true)
     attachmentsOverride.current = {
@@ -3267,9 +3230,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     )
 
     await user.click(screen.getByLabelText(MI.steerAsNote))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerAsNote })
-    )
 
     await waitFor(() => expect(onEnqueue).toHaveBeenCalled())
     const [draft] = onEnqueue.mock.calls[0]
@@ -3279,34 +3239,6 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     ])
     await waitFor(() =>
       expect(serializeDocToText(editor.state.doc)).not.toContain("late note")
-    )
-  })
-
-  it("labels the mid-turn action honestly on the pull channel", async () => {
-    // A pull-tool session gets the same split, but its action must never
-    // promise an instant insert: the note is recorded as waiting and read on
-    // the agent's next check, so the copy says exactly that.
-    const user = userEvent.setup()
-    const onSteer = vi.fn().mockResolvedValue(undefined)
-    const editor = await mountPrompting({ onSteer, steerChannel: "pull" })
-    typeDraft(editor, "check the tests")
-    await waitFor(() =>
-      expect(screen.getByLabelText(MI.steerAsNote)).toBeInTheDocument()
-    )
-    expect(screen.queryByLabelText(MI.steerIntoTurn)).toBeNull()
-
-    // The action itself rides the same steer path — only the copy differs.
-    await user.click(screen.getByLabelText(MI.steerAsNote))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerAsNote })
-    )
-    await waitFor(() =>
-      expect(onSteer).toHaveBeenCalledWith("check the tests", undefined)
-    )
-    await waitFor(() =>
-      expect(serializeDocToText(editor.state.doc)).not.toContain(
-        "check the tests"
-      )
     )
   })
 })
@@ -4047,6 +3979,11 @@ describe("MessageInput voice input", () => {
     cleanup()
 
     await mount(turn)
+    expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
+    expect(screen.getByTitle(MI.queueMessage)).toBeEnabled()
+    cleanup()
+
+    await mount({ isPrompting: true, onCancel: vi.fn() })
     expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
     expect(screen.queryByTitle(MI.queueMessage)).toBeNull()
   })

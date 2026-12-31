@@ -23,6 +23,10 @@ import {
   loadMessageInputDraftV2,
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
+import {
+  resetPromptingSendBehaviorCacheForTests,
+  savePromptingSendBehavior,
+} from "@/lib/prompting-send-behavior"
 import type { FakeBackend as Backend } from "@/lib/voice/test-fakes"
 import type { VoiceTranscript } from "@/lib/voice/types"
 
@@ -359,31 +363,34 @@ describe("sending while dictating", () => {
 
   it("steers the running turn with it", async () => {
     const user = userEvent.setup()
+    savePromptingSendBehavior("steer")
     const onSteer = vi.fn(async () => {})
     const onEnqueue = vi.fn()
-    await open({
-      isPrompting: true,
-      disabled: true,
-      onCancel: vi.fn(),
-      onEnqueue,
-      onSteer,
-      steerChannel: "native",
-    })
-    const heard = hold()
-    await speak()
-    await user.click(screen.getByLabelText(MI.steerIntoTurn))
-    await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-    )
-    expect(onSteer).not.toHaveBeenCalled()
+    try {
+      await open({
+        isPrompting: true,
+        disabled: true,
+        onCancel: vi.fn(),
+        onEnqueue,
+        onSteer,
+        steerChannel: "native",
+      })
+      const heard = hold()
+      await speak()
+      await user.click(screen.getByLabelText(MI.steerIntoTurn))
+      expect(onSteer).not.toHaveBeenCalled()
 
-    await heard()
-    await waitFor(() =>
-      expect(onSteer).toHaveBeenCalledWith("hello world", undefined)
-    )
-    expect(onSteer).toHaveBeenCalledTimes(1)
-    expect(onEnqueue).not.toHaveBeenCalled()
-    await waitFor(() => expect(editor()).toHaveTextContent(/^$/))
+      await heard()
+      await waitFor(() =>
+        expect(onSteer).toHaveBeenCalledWith("hello world", undefined)
+      )
+      expect(onSteer).toHaveBeenCalledTimes(1)
+      expect(onEnqueue).not.toHaveBeenCalled()
+      await waitFor(() => expect(editor()).toHaveTextContent(/^$/))
+    } finally {
+      localStorage.clear()
+      resetPromptingSendBehaviorCacheForTests()
+    }
   })
 })
 

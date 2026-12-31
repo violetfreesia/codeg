@@ -1865,6 +1865,12 @@
     "moveTab": "Mover «{name}»: arrastra o pulsa las flechas arriba y abajo",
     "showTab": "Mostrar la pestaña «{name}»"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "Comportamiento predeterminado al enviar mientras el agente responde",
+    "description": "Elige qué ocurre de forma predeterminada al enviar un mensaje mientras el agente aún está procesando. Si la sesión actual no admite inserción, se añadirá automáticamente a la cola.",
+    "queue": "Añadir a la cola",
+    "steer": "Insertar en la conversación"
+  },
   "CollaborationSettings": {
     "sectionTitle": "Colaboración",
     "sectionDescription": "Cómo colaboran los agentes entre sí y a qué herramientas propias de codeg pueden acceder dentro de una conversación."

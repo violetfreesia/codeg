@@ -1865,6 +1865,12 @@
     "moveTab": "Mover “{name}”: arraste ou pressione as setas para cima e para baixo",
     "showTab": "Mostrar a aba “{name}”"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "Comportamento padrão ao enviar enquanto o agente responde",
+    "description": "Escolha o que acontece por padrão ao enviar uma mensagem enquanto o agente ainda está processando. Se a sessão atual não suportar inserção, será adicionado à fila automaticamente.",
+    "queue": "Adicionar à fila",
+    "steer": "Inserir na conversa"
+  },
   "CollaborationSettings": {
     "sectionTitle": "Colaboração",
     "sectionDescription": "Como os agentes colaboram entre si e quais ferramentas do próprio codeg eles podem acessar dentro de uma conversa."

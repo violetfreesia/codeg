@@ -1865,6 +1865,12 @@
     "moveTab": "移动「{name}」：拖动，或按上下方向键",
     "showTab": "显示「{name}」标签页"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "智能体处理过程中发送消息的默认行为",
+    "description": "选择智能体正在回复时发送消息的默认行为。若当前会话不支持插入会话，将自动降级为加入队列。",
+    "queue": "加入队列",
+    "steer": "插入会话"
+  },
   "CollaborationSettings": {
     "sectionTitle": "协作",
     "sectionDescription": "智能体之间如何协同，以及它们能在会话中动用 codeg 的哪些工具。"

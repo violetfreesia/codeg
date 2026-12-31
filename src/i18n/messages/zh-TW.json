@@ -1865,6 +1865,12 @@
     "moveTab": "移動「{name}」：拖曳，或按上下方向鍵",
     "showTab": "顯示「{name}」分頁"
   },
+  "PromptingSendBehaviorSettings": {
+    "title": "智慧體處理過程中傳送訊息的預設行為",
+    "description": "選擇智慧體正在回覆時傳送訊息的預設行為。若目前工作階段不支援插入對話，將自動降級為加入佇列。",
+    "queue": "加入佇列",
+    "steer": "插入對話"
+  },
   "CollaborationSettings": {
     "sectionTitle": "協作",
     "sectionDescription": "智能體之間如何協同，以及它們能在對話中動用 codeg 的哪些工具。"

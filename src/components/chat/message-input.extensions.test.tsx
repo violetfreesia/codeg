@@ -29,6 +29,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { RichComposerHandle } from "./composer/rich-composer"
 import { serializeDocToText } from "./composer/to-prompt-blocks"
+import {
+  resetPromptingSendBehaviorCacheForTests,
+  savePromptingSendBehavior,
+} from "@/lib/prompting-send-behavior"
 
 // MessageInput keeps its RichComposer handle to itself: capture it through a
 // partial mock that still renders the real composer (as message-input.test).
@@ -191,6 +195,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   composerHandle.current = null
+  localStorage.clear()
+  resetPromptingSendBehaviorCacheForTests()
   __resetComposerDraftForTests()
   resetExtensionsStore()
   vi.clearAllMocks()
@@ -237,13 +243,13 @@ function typeDraft(editor: Editor, text: string) {
 
 async function clickSteer() {
   const user = userEvent.setup()
+  act(() => {
+    savePromptingSendBehavior("steer")
+  })
   await waitFor(() =>
     expect(screen.getByLabelText(MI.steerIntoTurn)).toBeInTheDocument()
   )
   await user.click(screen.getByLabelText(MI.steerIntoTurn))
-  await user.click(
-    await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
-  )
 }
 
 /** `onSteer` as the conversation view wires it: the real feedback call. */
