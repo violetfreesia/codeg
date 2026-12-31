@@ -742,7 +742,13 @@ mod tauri_app {
             .plugin(tauri_plugin_deep_link::init())
             .plugin(tauri_plugin_opener::init())
             .plugin(tauri_plugin_dialog::init())
-            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(
+                tauri_plugin_updater::Builder::new()
+                    .default_version_comparator(|current, release| {
+                        crate::update::version::is_newer_version(&release.version, &current)
+                    })
+                    .build(),
+            )
             .plugin(tauri_plugin_process::init())
             .plugin(tauri_plugin_notification::init())
             // Computer use's stop shortcut. Registered from Rust alone; no

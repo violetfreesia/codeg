@@ -89,8 +89,41 @@ pub fn trim_v_prefix(v: &str) -> &str {
     v.strip_prefix('v').unwrap_or(v)
 }
 
-/// Strict-then-lenient version comparison. Prefer `semver` (handles
-/// prerelease ordering correctly); fall back to plain inequality if either
+fn private_patch_number(v: &semver::Version) -> Option<u64> {
+    let rest = v.pre.as_str().strip_prefix("p.")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u64>().ok()
+}
+
+/// Compare two parsed semver versions, treating private `-p.<N>` builds as
+/// post-release patches on top of their base `X.Y.Z` release:
+///   `X.Y.Z-rc.1 < X.Y.Z < X.Y.Z-p.1 < X.Y.Z-p.2 < X.Y.(Z+1)`
+///
+/// This lets an unstamped local `X.Y.Z` build (or an upstream `X.Y.Z` build)
+/// detect private `X.Y.Z-p.<N>` releases as newer while preserving standard
+/// semver ordering for all other prereleases.
+pub fn is_newer_version(latest: &semver::Version, current: &semver::Version) -> bool {
+    let latest_base = (latest.major, latest.minor, latest.patch);
+    let current_base = (current.major, current.minor, current.patch);
+    if latest_base != current_base {
+        return latest_base > current_base;
+    }
+
+    match (
+        private_patch_number(latest),
+        private_patch_number(current),
+    ) {
+        (Some(l), Some(c)) => l > c,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => latest > current,
+    }
+}
+
+/// Strict-then-lenient version comparison. Prefer `semver` (with private
+/// `-p.<N>` post-release ordering); fall back to plain inequality if either
 /// side is not a clean semver string — that way an unexpected manifest
 /// format still surfaces *something* rather than silently claiming
 /// "already latest".
@@ -100,7 +133,7 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
         Version::parse(trim_v_prefix(latest)),
         Version::parse(trim_v_prefix(current)),
     ) {
-        (Ok(l), Ok(c)) => l > c,
+        (Ok(l), Ok(c)) => is_newer_version(&l, &c),
         _ => trim_v_prefix(latest) != trim_v_prefix(current),
     }
 }
@@ -119,9 +152,24 @@ mod tests {
 
     #[test]
     fn prerelease_ordering() {
-        // A prerelease is older than its release per semver.
+        // A standard prerelease is older than its release per semver.
         assert!(is_newer("1.0.0", "1.0.0-rc.1"));
         assert!(!is_newer("1.0.0-rc.1", "1.0.0"));
+        assert!(is_newer("1.0.0-rc.2", "1.0.0-rc.1"));
+    }
+
+    #[test]
+    fn private_patch_ordering() {
+        assert!(is_newer("0.62.0-p.1", "0.62.0"));
+        assert!(is_newer("0.62.0-p.2", "0.62.0-p.1"));
+        assert!(is_newer("0.62.0-p.10", "0.62.0-p.2"));
+        assert!(is_newer("0.62.0-p.1", "0.62.0-rc.1"));
+        assert!(is_newer("0.62.1", "0.62.0-p.9"));
+        assert!(is_newer("0.62.0-p.1", "0.61.0"));
+        assert!(!is_newer("0.62.0", "0.62.0-p.1"));
+        assert!(!is_newer("0.62.0-p.1", "0.62.0-p.1"));
+        assert!(!is_newer("0.62.0-p.1", "0.62.0-p.2"));
+        assert!(!is_newer("0.61.0-p.9", "0.62.0"));
     }
 
     #[test]
