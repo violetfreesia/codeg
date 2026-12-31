@@ -375,6 +375,7 @@ function withStampedVersion(version, fn) {
     restore()
     process.exit(sig === "SIGINT" ? 130 : 143)
   }
+  process.once("exit", restore)
   process.once("SIGINT", onSignal)
   process.once("SIGTERM", onSignal)
 
@@ -408,6 +409,7 @@ function withStampedVersion(version, fn) {
 
     return fn()
   } finally {
+    process.off("exit", restore)
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
     restore()
