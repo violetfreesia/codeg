@@ -824,7 +824,6 @@ fn build_desktop_permission_card(
         buttons,
         callback_context: serde_json::json!({
             "kind": "permission",
-            "group_id": format!("perm:{req_tag}"),
         }),
     };
 

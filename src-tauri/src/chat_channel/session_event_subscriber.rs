@@ -675,7 +675,6 @@ async fn handle_acp_envelope(
                         buttons,
                         callback_context: serde_json::json!({
                             "kind": "permission",
-                            "group_id": format!("perm:{req_tag}"),
                         }),
                     };
                     let _ = manager.send_interactive_to_target(&target, &interactive).await;

@@ -1704,7 +1704,26 @@ fn format_rich_message(message: &RichMessage, markdown_support: bool) -> String 
     out
 }
 
+/// Sanitize a QQ inline keyboard `group_id`.
+///
+/// QQ Bot OpenAPI rejects `rows.buttons.group_id` (code 40011021) when it
+/// contains punctuation such as `:`/`-` or exceeds short identifier limits.
+/// Keep only ASCII alphanumerics capped at 20 bytes; `group_id` only scopes
+/// mutual-exclusion state among buttons within the same message.
+fn sanitize_qq_group_id(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(20)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 fn build_qq_keyboard(message: &InteractiveMessage) -> Option<QqKeyboard> {
+    const QQ_MAX_KEYBOARD_ROWS: usize = 5;
+    const QQ_MAX_BUTTONS_PER_ROW: usize = 5;
+    const QQ_MAX_BUTTONS: usize = QQ_MAX_KEYBOARD_ROWS * QQ_MAX_BUTTONS_PER_ROW;
+
     if message.buttons.is_empty() {
         return None;
     }
@@ -1714,17 +1733,24 @@ fn build_qq_keyboard(message: &InteractiveMessage) -> Option<QqKeyboard> {
         .get("group_id")
         .or_else(|| message.callback_context.get("kind"))
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .and_then(sanitize_qq_group_id);
 
-    // Keep compact approval sets (<= 3 buttons) on a single row; larger pickers use 2 per row.
-    let per_row = if message.buttons.len() <= 3 {
-        message.buttons.len()
+    // QQ enforces at most 5 rows x 5 buttons per row (code 40034029).
+    // Keep compact approval sets (<= 3 buttons) on a single row; larger pickers
+    // use 2 per row up to 10 buttons and widen to 3..=5 per row so row count
+    // never exceeds 5.
+    let buttons_slice = &message.buttons[..message.buttons.len().min(QQ_MAX_BUTTONS)];
+    let per_row = if buttons_slice.len() <= 3 {
+        buttons_slice.len()
     } else {
-        2
+        buttons_slice
+            .len()
+            .div_ceil(QQ_MAX_KEYBOARD_ROWS)
+            .clamp(2, QQ_MAX_BUTTONS_PER_ROW)
     };
 
     let mut rows = Vec::new();
-    for (row_idx, chunk) in message.buttons.chunks(per_row).enumerate() {
+    for (row_idx, chunk) in buttons_slice.chunks(per_row).enumerate() {
         let mut buttons = Vec::with_capacity(chunk.len());
         for (col_idx, btn) in chunk.iter().enumerate() {
             let style = match btn.style {
@@ -2005,7 +2031,7 @@ mod tests {
         assert_eq!(kb.content.rows[0].buttons[0].action.data, "p:1:req-1");
         assert_eq!(
             kb.content.rows[0].buttons[0].group_id.as_deref(),
-            Some("perm:req-1")
+            Some("permreq1")
         );
 
         let plain_body = build_outbound_body("hello", false, Some("M1"), None, Some(&kb));
@@ -2019,6 +2045,43 @@ mod tests {
         assert_eq!(md_body["msg_type"], 2);
         assert_eq!(md_body["markdown"]["content"], "**hello**");
         assert!(md_body.get("msg_id").is_none());
+    }
+
+    #[test]
+    fn inline_keyboard_respects_qq_row_and_group_id_limits() {
+        let buttons: Vec<MessageButton> = (1..=14)
+            .map(|i| MessageButton {
+                id: format!("cfg:agent:a{i}"),
+                label: format!("{i}. Agent {i}"),
+                style: ButtonStyle::Default,
+            })
+            .collect();
+        let msg = InteractiveMessage {
+            base: RichMessage::info("Pick agent"),
+            buttons,
+            callback_context: serde_json::json!({
+                "kind": "permission",
+                "group_id": "perm:019d6f4a-1234-5678-9abc-def012345678"
+            }),
+        };
+
+        let kb = build_qq_keyboard(&msg).expect("keyboard");
+        assert!(kb.content.rows.len() <= 5, "got {} rows", kb.content.rows.len());
+        assert!(kb.content.rows.iter().all(|r| r.buttons.len() <= 5));
+        assert_eq!(
+            kb.content
+                .rows
+                .iter()
+                .map(|r| r.buttons.len())
+                .sum::<usize>(),
+            14
+        );
+        let gid = kb.content.rows[0].buttons[0]
+            .group_id
+            .as_deref()
+            .expect("group_id");
+        assert!(gid.len() <= 20);
+        assert!(gid.chars().all(|c| c.is_ascii_alphanumeric()));
     }
 
     #[test]
