@@ -758,3 +758,72 @@ describe("RichComposer predicted follow-up prompt (Tab)", () => {
     expect(ref.current?.isEmpty()).toBe(true)
   })
 })
+
+describe("RichComposer Home and End keys", () => {
+  it("moves the caret to the start and end of multi-line input", async () => {
+    const { ref } = await mount()
+    act(() => {
+      ref.current?.setText("first line\nsecond line\nthird line")
+    })
+    const editor = ref.current!.getEditor()!
+    const startPos = 1
+    const endPos = editor.state.doc.content.size - 1
+    const dom = editor.view.dom as HTMLElement
+    // Place the caret in the middle of the second line.
+    act(() => {
+      editor.commands.setTextSelection(15)
+    })
+
+    const homeEv = pressKey(dom, { key: "Home" })
+    expect(homeEv.defaultPrevented).toBe(true)
+    expect(editor.state.selection.empty).toBe(true)
+    expect(editor.state.selection.from).toBe(startPos)
+
+    const endEv = pressKey(dom, { key: "End" })
+    expect(endEv.defaultPrevented).toBe(true)
+    expect(editor.state.selection.empty).toBe(true)
+    expect(editor.state.selection.to).toBe(endPos)
+  })
+
+  it("extends the selection to the document boundaries with Shift+Home and Shift+End", async () => {
+    const { ref } = await mount()
+    act(() => {
+      ref.current?.setText("alpha\nbeta")
+    })
+    const editor = ref.current!.getEditor()!
+    const startPos = 1
+    const endPos = editor.state.doc.content.size - 1
+
+    act(() => {
+      editor.commands.setTextSelection(7)
+    })
+    dispatchKey(ref, { key: "Home", shiftKey: true })
+    expect(editor.state.selection.anchor).toBe(7)
+    expect(editor.state.selection.head).toBe(startPos)
+
+    act(() => {
+      editor.commands.setTextSelection(4)
+    })
+    dispatchKey(ref, { key: "End", shiftKey: true })
+    expect(editor.state.selection.anchor).toBe(4)
+    expect(editor.state.selection.head).toBe(endPos)
+  })
+
+  it("does not hijack Home/End when Ctrl, Meta, or Alt is held", async () => {
+    const { ref } = await mount()
+    act(() => {
+      ref.current?.setText("hello world")
+    })
+    const editor = ref.current!.getEditor()!
+    act(() => {
+      editor.commands.setTextSelection(6)
+    })
+    const dom = editor.view.dom as HTMLElement
+    expect(pressKey(dom, { key: "Home", metaKey: true }).defaultPrevented).toBe(
+      false
+    )
+    expect(pressKey(dom, { key: "End", ctrlKey: true }).defaultPrevented).toBe(
+      false
+    )
+  })
+})

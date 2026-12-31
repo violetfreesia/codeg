@@ -12,7 +12,7 @@ import {
   type RefObject,
 } from "react"
 import { type Editor, type JSONContent } from "@tiptap/core"
-import { Selection } from "@tiptap/pm/state"
+import { Selection, TextSelection } from "@tiptap/pm/state"
 import { EditorContent, useEditor } from "@tiptap/react"
 import { exitSuggestion } from "@tiptap/suggestion"
 
@@ -487,6 +487,28 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             !event.metaKey &&
             fillSuggestion()
           ) {
+            return true
+          }
+          // Home / End move the caret straight to the beginning / end of the
+          // entire composer input (rather than scrolling the page on macOS
+          // WebKit or stopping at a soft/hard line break). Shift+Home /
+          // Shift+End extend the selection to that boundary.
+          if (
+            (event.key === "Home" || event.key === "End") &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey
+          ) {
+            const { state } = view
+            const boundary =
+              event.key === "Home"
+                ? Selection.atStart(state.doc)
+                : Selection.atEnd(state.doc)
+            const nextSelection = event.shiftKey
+              ? TextSelection.between(state.selection.$anchor, boundary.$head)
+              : boundary
+            event.preventDefault()
+            view.dispatch(state.tr.setSelection(nextSelection).scrollIntoView())
             return true
           }
           // Prompt history (chat composer only): a bare Up/Down at the
