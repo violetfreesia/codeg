@@ -3788,7 +3788,8 @@
         "filesSummary": "文件：{count}",
         "moreFiles": "+{count} 个更多文件",
         "plan": "计划",
-        "respondFailed": "没有响应成功，请重试。"
+        "respondFailed": "没有响应成功，请重试。",
+        "bypassSandbox": "绕过沙箱"
       },
       "questionDialog": {
         "title": "代理正在提问",

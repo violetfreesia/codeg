@@ -240,6 +240,10 @@ export interface ToolPreview {
   name: string
   canonical: ToolCanonical
   title: string | null
+  /** Short human-readable summary of the call (e.g. `toolSummary`). */
+  summary: string | null
+  /** Whether the call explicitly requests running outside the sandbox. */
+  bypassSandbox: boolean
   command: string | null
   cwd: string | null
   /** Every changed file as one unified diff. */
@@ -333,7 +337,14 @@ function collectInputFields(input: ObjectLike | null): PermissionInputField[] {
  *  `bash -lc '…'` lifted off), or an argv joined. */
 function shellCommand(input: ObjectLike | null): string | null {
   if (!input) return null
-  for (const key of ["command", "cmd", "argv", "args"]) {
+  for (const key of [
+    "command",
+    "cmd",
+    "CommandLine",
+    "commandLine",
+    "argv",
+    "args",
+  ]) {
     const value = input[key]
     if (typeof value === "string" && value.trim().length > 0) {
       return liftShellWrapper(value.trim())
@@ -472,7 +483,19 @@ export function toolPreview(item: Item | null | undefined): ToolPreview | null {
     item.kind === "execute"
       ? shellCommand(input)
       : null
-  const cwd = pickString(input, ["cwd", "workdir", "working_directory"])
+  const cwd = pickString(input, [
+    "cwd",
+    "Cwd",
+    "workdir",
+    "working_dir",
+    "working_directory",
+    "WorkingDirectory",
+  ])
+  const summary = pickString(input, ["toolSummary", "summary", "description"])
+  const bypassSandbox =
+    input?.BypassSandbox === true ||
+    input?.bypassSandbox === true ||
+    input?.bypass_sandbox === true
 
   const changes = item.changes ?? []
   const diff = diffOfChanges(changes)
@@ -514,6 +537,8 @@ export function toolPreview(item: Item | null | undefined): ToolPreview | null {
     name: item.name,
     canonical,
     title: shownText(item.title),
+    summary,
+    bypassSandbox,
     command: shownText(command),
     cwd,
     diff: shownText(diff),

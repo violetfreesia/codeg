@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { PermissionDialog } from "./permission-dialog"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
@@ -467,5 +468,120 @@ describe("PermissionDialog", () => {
     expect(screen.getAllByRole("button")).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "Decline" }))
     expect(onRespond).toHaveBeenCalledWith({ type: "decline" })
+  })
+
+  it("extracts Antigravity CommandLine, surfaces BypassSandbox risk, and deduplicates header with toolSummary", () => {
+    const cmd = "/opt/homebrew/bin/git -C /repo push origin private"
+    h.items.set("call-agy", {
+      id: "call-agy",
+      status: "pending",
+      type: "tool_call",
+      name: "run_command",
+      canonical: "shell",
+      input: {
+        BypassSandbox: true,
+        CommandLine: cmd,
+        WaitMsBeforeAsync: 10000,
+        toolSummary: "Push private branch to origin",
+      },
+    } as Item)
+    const { container } = renderWithIntl(
+      <PermissionDialog
+        request={approval({ item_id: "call-agy", title: cmd })}
+        conversationId={7}
+        onRespond={() => {}}
+      />
+    )
+    expect(
+      screen.getByText("Push private branch to origin")
+    ).toBeInTheDocument()
+    expect(screen.getByText("Outside sandbox")).toBeInTheDocument()
+    expect(screen.getByTestId("code-block")).toHaveTextContent(cmd)
+    expect(screen.queryByText("WaitMsBeforeAsync")).not.toBeInTheDocument()
+    expect(
+      screen.queryByText("Agent requests permission to continue this turn.")
+    ).not.toBeInTheDocument()
+    expect(container.querySelector('[data-risk="high"]')).not.toBeNull()
+  })
+
+  it("supports Cmd/Ctrl+Enter, Esc, and non-editable 1-9 / Y / N shortcuts", () => {
+    const onRespond = vi.fn()
+    const multiOptions: ApprovalRequest["options"] = [
+      {
+        option_id: "allow-once",
+        label: "Allow once",
+        intent: { action: "allow", scope: "once" },
+      },
+      {
+        option_id: "allow-always",
+        label: "Allow always",
+        intent: { action: "allow", scope: "always" },
+      },
+      {
+        option_id: "reject",
+        label: "Reject",
+        intent: { action: "reject", scope: "once" },
+      },
+    ]
+    renderWithIntl(
+      <div>
+        <textarea aria-label="composer" />
+        <PermissionDialog
+          request={approval({ options: multiOptions })}
+          onRespond={onRespond}
+        />
+      </div>
+    )
+    const input = screen.getByLabelText("composer")
+
+    // Plain letter/number keys inside a textarea must NOT trigger shortcuts.
+    fireEvent.keyDown(input, { key: "y" })
+    fireEvent.keyDown(input, { key: "n" })
+    fireEvent.keyDown(input, { key: "2" })
+    expect(onRespond).not.toHaveBeenCalled()
+
+    // Cmd+Enter works even while focused in a textarea.
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true })
+    expect(onRespond).toHaveBeenLastCalledWith({
+      type: "option",
+      option_id: "allow-once",
+    })
+
+    // Esc rejects even while focused in a textarea.
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(onRespond).toHaveBeenLastCalledWith({
+      type: "option",
+      option_id: "reject",
+    })
+
+    // Outside editable targets, 1-9 / Y / N all work.
+    fireEvent.keyDown(window, { key: "2" })
+    expect(onRespond).toHaveBeenLastCalledWith({
+      type: "option",
+      option_id: "allow-always",
+    })
+    fireEvent.keyDown(window, { key: "y" })
+    expect(onRespond).toHaveBeenLastCalledWith({
+      type: "option",
+      option_id: "allow-once",
+    })
+    fireEvent.keyDown(window, { key: "n" })
+    expect(onRespond).toHaveBeenLastCalledWith({
+      type: "option",
+      option_id: "reject",
+    })
+  })
+
+  it("ignores keyboard shortcuts while hidden in a background tab", () => {
+    const onRespond = vi.fn()
+    renderWithIntl(
+      <OverlayHostHiddenProvider hidden>
+        <PermissionDialog request={approval()} onRespond={onRespond} />
+      </OverlayHostHiddenProvider>
+    )
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true })
+    fireEvent.keyDown(window, { key: "Escape" })
+    fireEvent.keyDown(window, { key: "y" })
+    expect(onRespond).not.toHaveBeenCalled()
   })
 })

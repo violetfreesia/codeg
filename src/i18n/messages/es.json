@@ -3788,7 +3788,8 @@
         "filesSummary": "Archivos: {count}",
         "moreFiles": "+{count} archivos más",
         "plan": "Plan de trabajo",
-        "respondFailed": "No se pudo enviar la respuesta. Inténtalo de nuevo."
+        "respondFailed": "No se pudo enviar la respuesta. Inténtalo de nuevo.",
+        "bypassSandbox": "Sin sandbox"
       },
       "questionDialog": {
         "title": "El agente está haciendo una pregunta",

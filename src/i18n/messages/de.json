@@ -3788,7 +3788,8 @@
         "filesSummary": "Dateien: {count}",
         "moreFiles": "+{count} weitere Dateien",
         "plan": "Arbeitsplan",
-        "respondFailed": "Die Antwort ist nicht angekommen. Bitte erneut versuchen."
+        "respondFailed": "Die Antwort ist nicht angekommen. Bitte erneut versuchen.",
+        "bypassSandbox": "Ohne Sandbox"
       },
       "questionDialog": {
         "title": "Agent stellt eine Frage",
