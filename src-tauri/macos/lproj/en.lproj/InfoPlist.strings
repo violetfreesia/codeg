@@ -1,2 +1,3 @@
 "NSAppleEventsUsageDescription" = "An agent or tool running in Codeg wants to control this app. If you allow it, every agent in Codeg can.";
 "NSMicrophoneUsageDescription" = "Codeg uses the microphone for voice input, to turn what you say into text.";
+"NSLocalNetworkUsageDescription" = "Codeg needs local network access so agents and tools can connect to local servers and devices.";

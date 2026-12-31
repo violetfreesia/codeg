@@ -8,5 +8,7 @@
 	<string>An agent or tool running in Codeg wants to control this app. If you allow it, every agent in Codeg can.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Codeg uses the microphone for voice input, to turn what you say into text.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Codeg needs local network access so agents and tools can connect to local servers and devices.</string>
 </dict>
 </plist>

@@ -1,2 +1,3 @@
 "NSAppleEventsUsageDescription" = "Codeg 中运行的智能体或工具想要控制这个应用。允许后，Codeg 中的所有智能体都能控制它。";
 "NSMicrophoneUsageDescription" = "Codeg 使用麦克风进行语音输入，把你说的话转成文字。";
+"NSLocalNetworkUsageDescription" = "Codeg 需要访问本地网络，以便代理和工具连接局域网内的服务器与设备。";
