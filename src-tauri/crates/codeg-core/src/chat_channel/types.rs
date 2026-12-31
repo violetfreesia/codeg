@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum ChannelType {
     Lark,
+    Qq,
     Telegram,
     Weixin,
 }
@@ -28,10 +29,28 @@ pub struct WeixinConfig {
     pub base_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QqConfig {
+    pub app_id: String,
+    /// Default proactive target type: "c2c" or "group" (learned automatically if omitted).
+    #[serde(default)]
+    pub target_type: Option<String>,
+    /// Default proactive target OpenID (user_openid or group_openid).
+    #[serde(default)]
+    pub target_openid: Option<String>,
+    /// Optional allowlist of sender OpenIDs allowed to trigger commands (empty = allow all).
+    #[serde(default)]
+    pub allowed_openids: Vec<String>,
+    /// Whether to send messages with `msg_type: 2` (Markdown) instead of `msg_type: 0` (plain text).
+    #[serde(default)]
+    pub markdown_support: bool,
+}
+
 impl std::fmt::Display for ChannelType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ChannelType::Lark => write!(f, "lark"),
+            ChannelType::Qq => write!(f, "qq"),
             ChannelType::Telegram => write!(f, "telegram"),
             ChannelType::Weixin => write!(f, "weixin"),
         }
@@ -103,6 +122,34 @@ impl ChannelMessageTarget {
         }
     }
 
+    pub fn qq_c2c(
+        channel_id: i32,
+        user_openid: impl Into<String>,
+        provider_payload: Option<serde_json::Value>,
+    ) -> Self {
+        Self {
+            channel_id,
+            chat_id: Some(user_openid.into()),
+            thread_key: None,
+            thread_kind: Some(QQ_C2C_THREAD_KIND.to_string()),
+            provider_payload,
+        }
+    }
+
+    pub fn qq_group(
+        channel_id: i32,
+        group_openid: impl Into<String>,
+        provider_payload: Option<serde_json::Value>,
+    ) -> Self {
+        Self {
+            channel_id,
+            chat_id: Some(group_openid.into()),
+            thread_key: None,
+            thread_kind: Some(QQ_GROUP_THREAD_KIND.to_string()),
+            provider_payload,
+        }
+    }
+
     pub fn is_telegram_forum_topic(&self) -> bool {
         self.thread_kind.as_deref() == Some(TELEGRAM_FORUM_THREAD_KIND)
             && self.thread_key.is_some()
@@ -122,6 +169,30 @@ impl ChannelMessageTarget {
 
 pub const TELEGRAM_FORUM_THREAD_KIND: &str = "telegram_forum_topic";
 pub const TELEGRAM_GENERAL_THREAD_KIND: &str = "telegram_general_topic";
+pub const QQ_C2C_THREAD_KIND: &str = "qq_c2c";
+pub const QQ_GROUP_THREAD_KIND: &str = "qq_group";
+
+/// Produce a deterministic, collision-resistant tag (<= 48 bytes) for a
+/// permission `request_id` so `"p:a:<tag>"` stays within Telegram's 64-byte
+/// `callback_data` limit and QQ's button data limit while distinguishing
+/// short/numeric IDs (e.g. `"1"` vs `"10"`) and long shared-prefix IDs.
+pub fn permission_callback_tag(request_id: &str) -> String {
+    const MAX_BYTES: usize = 48;
+    if request_id.len() <= MAX_BYTES {
+        return request_id.to_string();
+    }
+    // FNV-1a 64-bit hash of the full request_id (16 hex chars)
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in request_id.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut prefix_end = 31;
+    while prefix_end > 0 && !request_id.is_char_boundary(prefix_end) {
+        prefix_end -= 1;
+    }
+    format!("{}_{:016x}", &request_id[..prefix_end], hash)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

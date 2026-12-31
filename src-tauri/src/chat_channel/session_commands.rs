@@ -1176,6 +1176,28 @@ pub async fn submit_permission_response(
     bridge: &Arc<Mutex<SessionBridge>>,
     lang: Lang,
 ) -> PermissionResponseStep {
+    submit_permission_response_matching(
+        approve, always, None, db, channel_id, sender_id, target, conn_mgr, bridge, lang,
+    )
+    .await
+}
+
+/// Same as [`submit_permission_response`], with an optional `expected_request_tag`
+/// prefix check so clicking an old permission card button cannot accidentally
+/// approve or deny a newer request.
+#[allow(clippy::too_many_arguments)]
+pub async fn submit_permission_response_matching(
+    approve: bool,
+    always: bool,
+    expected_request_tag: Option<&str>,
+    db: &DatabaseConnection,
+    channel_id: i32,
+    sender_id: &str,
+    target: &ChannelMessageTarget,
+    conn_mgr: &ConnectionManager,
+    bridge: &Arc<Mutex<SessionBridge>>,
+    lang: Lang,
+) -> PermissionResponseStep {
     let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
         Ok(Some(s)) => s,
         Ok(None) => {
@@ -1209,6 +1231,15 @@ pub async fn submit_permission_response(
                 i18n::no_pending_permission(lang),
             ));
         };
+        if let Some(tag) = expected_request_tag.filter(|t| !t.is_empty()) {
+            if crate::chat_channel::types::permission_callback_tag(&pending.request_id) != tag {
+                // Stale button click: restore the current pending permission untouched.
+                session.permission_pending = Some(pending);
+                return PermissionResponseStep::Replied(RichMessage::info(
+                    i18n::no_pending_permission(lang),
+                ));
+            }
+        }
         // A one-time answer, found by kind: see `allow_once_in`.
         let option = if approve {
             PermissionOptionInfo::allow_once_in(&pending.options)

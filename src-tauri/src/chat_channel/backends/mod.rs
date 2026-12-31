@@ -1,6 +1,9 @@
 pub mod lark;
+pub mod qq;
 pub mod telegram;
 pub mod weixin;
+
+use sea_orm::DatabaseConnection;
 
 use super::error::ChatChannelError;
 use super::traits::ChatChannelBackend;
@@ -13,6 +16,7 @@ pub fn create_backend(
     channel_type: ChannelType,
     config: &serde_json::Value,
     token: String,
+    db: Option<DatabaseConnection>,
 ) -> Result<Box<dyn ChatChannelBackend>, ChatChannelError> {
     match channel_type {
         ChannelType::Telegram => {
@@ -61,6 +65,22 @@ pub fn create_backend(
                 token,
                 cfg.chat_id,
             )))
+        }
+        ChannelType::Qq => {
+            let cfg: QqConfig = serde_json::from_value(config.clone()).map_err(|e| {
+                ChatChannelError::ConfigurationInvalid(format!("Invalid QQ config: {e}"))
+            })?;
+            if cfg.app_id.trim().is_empty() {
+                return Err(ChatChannelError::ConfigurationInvalid(
+                    "app_id is required".into(),
+                ));
+            }
+            if token.trim().is_empty() {
+                return Err(ChatChannelError::ConfigurationInvalid(
+                    "app_secret is required".into(),
+                ));
+            }
+            Ok(Box::new(qq::QqBackend::new(channel_id, cfg, token, db)))
         }
     }
 }

@@ -123,8 +123,14 @@ pub async fn connect_chat_channel_core(
         model.config_json
     );
 
-    let backend = crate::chat_channel::backends::create_backend(id, channel_type, &config, token)
-        .map_err(AppCommandError::from)?;
+    let backend = crate::chat_channel::backends::create_backend(
+        id,
+        channel_type,
+        &config,
+        token,
+        Some(db.conn.clone()),
+    )
+    .map_err(AppCommandError::from)?;
 
     manager
         .add_channel(id, model.name, channel_type, backend)
@@ -161,8 +167,14 @@ pub async fn test_chat_channel_core(db: &AppDatabase, id: i32) -> Result<(), App
     let token = crate::keyring_store::get_channel_token(id)
         .ok_or_else(|| AppCommandError::configuration_missing("Token not set"))?;
 
-    let backend = crate::chat_channel::backends::create_backend(id, channel_type, &config, token)
-        .map_err(AppCommandError::from)?;
+    let backend = crate::chat_channel::backends::create_backend(
+        id,
+        channel_type,
+        &config,
+        token,
+        None,
+    )
+    .map_err(AppCommandError::from)?;
 
     backend
         .test_connection()

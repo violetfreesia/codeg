@@ -266,6 +266,17 @@ export function ChannelListTab() {
             const status = getChannelStatus(ch.id)
             const isConnected = status === "connected"
             const isLoading = actionLoading === ch.id
+            let qqNeedsAutoBind = false
+            if (ch.channel_type === "qq") {
+              try {
+                const parsed = JSON.parse(ch.config_json || "{}")
+                qqNeedsAutoBind =
+                  typeof parsed.target_openid !== "string" ||
+                  parsed.target_openid.trim().length === 0
+              } catch {
+                qqNeedsAutoBind = true
+              }
+            }
 
             return (
               <div
@@ -281,7 +292,7 @@ export function ChannelListTab() {
                       variant="outline"
                       className="text-xs inline-flex shrink-0 items-center gap-1"
                     >
-                      {ch.channel_type}
+                      {ch.channel_type === "qq" ? t("qq") : ch.channel_type}
                       {ch.channel_type === "weixin" && (
                         <TooltipProvider>
                           <Tooltip>
@@ -297,6 +308,25 @@ export function ChannelListTab() {
                             </TooltipTrigger>
                             <TooltipContent side="top">
                               {t("weixinReconnectNotice")}
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      )}
+                      {qqNeedsAutoBind && (
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                className="inline-flex cursor-help rounded-sm text-yellow-600 outline-none focus-visible:ring-1 focus-visible:ring-ring dark:text-yellow-500"
+                                aria-label={t("qqAutoBindNotice")}
+                              >
+                                <AlertCircle className="h-3 w-3" />
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                              {t("qqAutoBindNotice")}
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
@@ -319,6 +349,11 @@ export function ChannelListTab() {
                   {ch.channel_type === "weixin" && (
                     <p className="mt-1 hidden text-xs text-yellow-600 pointer-coarse:block dark:text-yellow-500">
                       {t("weixinReconnectNotice")}
+                    </p>
+                  )}
+                  {qqNeedsAutoBind && (
+                    <p className="mt-1 hidden text-xs text-yellow-600 pointer-coarse:block dark:text-yellow-500">
+                      {t("qqAutoBindNotice")}
                     </p>
                   )}
                   <div className="flex items-center gap-3 mt-1">
@@ -470,6 +505,7 @@ export function ChannelListTab() {
 
       {editTarget && (
         <EditChatChannelDialog
+          key={editTarget.id}
           open={!!editTarget}
           channel={editTarget}
           onOpenChange={(open) => !open && setEditTarget(null)}

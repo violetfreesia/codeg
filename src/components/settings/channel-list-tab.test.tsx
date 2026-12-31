@@ -102,6 +102,37 @@ describe("ChannelListTab", () => {
     )
     await waitFor(() => expect(testChatChannel).toHaveBeenCalledWith(1))
   })
+
+  it("shows auto-bind notice only when a QQ channel has no target_openid", async () => {
+    const qqUnbound: ChatChannelInfo = {
+      ...OPS,
+      id: 2,
+      name: "My QQ",
+      channel_type: "qq",
+      config_json: JSON.stringify({ app_id: "102000001" }),
+    }
+    const qqBound: ChatChannelInfo = {
+      ...OPS,
+      id: 3,
+      name: "Bound QQ",
+      channel_type: "qq",
+      config_json: JSON.stringify({
+        app_id: "102000002",
+        target_type: "c2c",
+        target_openid: "OPENID_123",
+      }),
+    }
+    vi.mocked(listChatChannels).mockResolvedValue([qqUnbound, qqBound])
+
+    renderWith(<ChannelListTab />, true)
+    expect(await screen.findByText("My QQ")).toBeInTheDocument()
+    expect(screen.getByText("Bound QQ")).toBeInTheDocument()
+    expect(
+      screen.getAllByText(enMessages.ChatChannelSettings.qqAutoBindNotice, {
+        selector: "p",
+      })
+    ).toHaveLength(1)
+  })
 })
 
 describe("ChatChannelSettings", () => {

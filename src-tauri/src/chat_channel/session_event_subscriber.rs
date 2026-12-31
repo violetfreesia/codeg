@@ -12,7 +12,10 @@ use super::i18n::{self, Lang};
 use super::message_formatter::format_agent_error;
 use super::session_bridge::{ActiveSession, PendingPermission, SessionBridge};
 use super::tool_detail::{format_tool_call_detail, truncate_str};
-use super::types::{ChannelMessageTarget, MessageLevel, RichMessage};
+use super::types::{
+    permission_callback_tag, ButtonStyle, ChannelMessageTarget, InteractiveMessage, MessageButton,
+    MessageLevel, RichMessage,
+};
 use crate::acp::current_connection::Settled;
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::lifecycle::turn_complete_status;
@@ -619,14 +622,64 @@ async fn handle_acp_envelope(
 
                 let msg = RichMessage {
                     title: Some(match lang {
-                        Lang::ZhCn | Lang::ZhTw => "权限请求".to_string(),
+                        Lang::ZhCn => "权限请求".to_string(),
+                        Lang::ZhTw => "權限請求".to_string(),
                         _ => "Permission Request".to_string(),
                     }),
                     body,
                     fields: Vec::new(),
                     level: MessageLevel::Warning,
                 };
-                let _ = manager.send_to_target(&target, &msg).await;
+
+                let has_allow_once = PermissionOptionInfo::allow_once_in(options).is_some();
+                let has_reject_once = PermissionOptionInfo::reject_once_in(options).is_some();
+                let req_tag = permission_callback_tag(request_id);
+                let mut buttons = Vec::new();
+                if has_allow_once {
+                    buttons.push(MessageButton {
+                        id: format!("p:1:{req_tag}"),
+                        label: match lang {
+                            Lang::ZhCn => "允许一次".to_string(),
+                            Lang::ZhTw => "允許一次".to_string(),
+                            _ => "Allow once".to_string(),
+                        },
+                        style: ButtonStyle::Primary,
+                    });
+                    buttons.push(MessageButton {
+                        id: format!("p:a:{req_tag}"),
+                        label: match lang {
+                            Lang::ZhCn => "始终允许".to_string(),
+                            Lang::ZhTw => "始終允許".to_string(),
+                            _ => "Always allow".to_string(),
+                        },
+                        style: ButtonStyle::Default,
+                    });
+                }
+                if has_reject_once {
+                    buttons.push(MessageButton {
+                        id: format!("p:0:{req_tag}"),
+                        label: match lang {
+                            Lang::ZhCn => "拒绝".to_string(),
+                            Lang::ZhTw => "拒絕".to_string(),
+                            _ => "Deny".to_string(),
+                        },
+                        style: ButtonStyle::Danger,
+                    });
+                }
+
+                if buttons.is_empty() {
+                    let _ = manager.send_to_target(&target, &msg).await;
+                } else {
+                    let interactive = InteractiveMessage {
+                        base: msg,
+                        buttons,
+                        callback_context: serde_json::json!({
+                            "kind": "permission",
+                            "group_id": format!("perm:{req_tag}"),
+                        }),
+                    };
+                    let _ = manager.send_interactive_to_target(&target, &interactive).await;
+                }
             }
         }
 

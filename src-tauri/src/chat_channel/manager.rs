@@ -463,8 +463,13 @@ impl ChatChannelManager {
                 }
             };
 
-            let backend = match super::backends::create_backend(ch.id, channel_type, &config, token)
-            {
+            let backend = match super::backends::create_backend(
+                ch.id,
+                channel_type,
+                &config,
+                token,
+                Some(db_conn.clone()),
+            ) {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::error!(

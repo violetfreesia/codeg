@@ -251,6 +251,24 @@ async fn dispatch_command(
     lang: Lang,
 ) -> DispatchResponse {
     if let Some(data) = callback_data {
+        if let Some((approve, always, req_tag)) = parse_permission_callback(data) {
+            return DispatchResponse::permission(
+                session_commands::submit_permission_response_matching(
+                    approve,
+                    always,
+                    req_tag,
+                    db,
+                    channel_id,
+                    sender_id,
+                    target,
+                    conn_mgr,
+                    bridge,
+                    lang,
+                )
+                .await,
+                target,
+            );
+        }
         return DispatchResponse::current(
             session_commands::handle_callback(db, data, channel_id, sender_id, lang, prefix).await,
             target,
@@ -416,6 +434,18 @@ async fn dispatch_command(
                 .with_title(i18n::unknown_command_title(lang)),
             target,
         ),
+    }
+}
+
+fn parse_permission_callback(data: &str) -> Option<(bool, bool, Option<&str>)> {
+    if let Some(tag) = data.strip_prefix("p:1:") {
+        Some((true, false, (!tag.is_empty()).then_some(tag)))
+    } else if let Some(tag) = data.strip_prefix("p:a:") {
+        Some((true, true, (!tag.is_empty()).then_some(tag)))
+    } else if let Some(tag) = data.strip_prefix("p:0:") {
+        Some((false, false, (!tag.is_empty()).then_some(tag)))
+    } else {
+        None
     }
 }
 
@@ -636,5 +666,22 @@ mod tests {
             };
             assert_eq!(message.body, answer);
         }
+    }
+
+    #[test]
+    fn parses_permission_button_callbacks() {
+        assert_eq!(
+            parse_permission_callback("p:1:req-123"),
+            Some((true, false, Some("req-123")))
+        );
+        assert_eq!(
+            parse_permission_callback("p:a:req-123"),
+            Some((true, true, Some("req-123")))
+        );
+        assert_eq!(
+            parse_permission_callback("p:0:req-123"),
+            Some((false, false, Some("req-123")))
+        );
+        assert_eq!(parse_permission_callback("cfg:folder:1"), None);
     }
 }

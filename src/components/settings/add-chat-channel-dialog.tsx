@@ -47,9 +47,14 @@ export function AddChatChannelDialog({
   const [appId, setAppId] = useState("")
   const [baseUrl, setBaseUrl] = useState("https://ilinkai.weixin.qq.com")
   const [topicMode, setTopicMode] = useState(false)
+  const [qqTargetType, setQqTargetType] = useState<"c2c" | "group">("c2c")
+  const [qqTargetOpenid, setQqTargetOpenid] = useState("")
+  const [qqAllowedOpenids, setQqAllowedOpenids] = useState("")
+  const [qqMarkdownSupport, setQqMarkdownSupport] = useState(false)
   const [dailyReportEnabled, setDailyReportEnabled] = useState(false)
   const [dailyReportTime, setDailyReportTime] = useState("18:00")
   const topicModeId = useId()
+  const qqMarkdownId = useId()
 
   const resetForm = useCallback(() => {
     setName("")
@@ -59,6 +64,10 @@ export function AddChatChannelDialog({
     setAppId("")
     setBaseUrl("https://ilinkai.weixin.qq.com")
     setTopicMode(false)
+    setQqTargetType("c2c")
+    setQqTargetOpenid("")
+    setQqAllowedOpenids("")
+    setQqMarkdownSupport(false)
     setDailyReportEnabled(false)
     setDailyReportTime("18:00")
     setError(null)
@@ -77,11 +86,18 @@ export function AddChatChannelDialog({
       setError(t("nameRequired"))
       return
     }
+    if (
+      (channelType === "qq" || channelType === "lark") &&
+      !appId.trim()
+    ) {
+      setError(t("appIdRequired"))
+      return
+    }
     if (channelType !== "weixin" && !token.trim()) {
       setError(t("tokenRequired"))
       return
     }
-    if (channelType !== "weixin" && !chatId.trim()) {
+    if (channelType !== "weixin" && channelType !== "qq" && !chatId.trim()) {
       setError(t("chatIdRequired"))
       return
     }
@@ -89,12 +105,29 @@ export function AddChatChannelDialog({
     setLoading(true)
     setError(null)
     try {
+      const allowedOpenids = qqAllowedOpenids
+        .split(/[\s,，]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+
       const configJson =
         channelType === "weixin"
           ? JSON.stringify({ base_url: baseUrl })
           : channelType === "lark"
             ? JSON.stringify({ app_id: appId, chat_id: chatId })
-            : JSON.stringify({ chat_id: chatId, topic_mode: topicMode })
+            : channelType === "qq"
+              ? JSON.stringify({
+                  app_id: appId.trim(),
+                  ...(qqTargetOpenid.trim()
+                    ? {
+                        target_type: qqTargetType,
+                        target_openid: qqTargetOpenid.trim(),
+                      }
+                    : {}),
+                  allowed_openids: allowedOpenids,
+                  markdown_support: qqMarkdownSupport,
+                })
+              : JSON.stringify({ chat_id: chatId, topic_mode: topicMode })
 
       const channel = await createChatChannel({
         name: name.trim(),
@@ -125,6 +158,10 @@ export function AddChatChannelDialog({
     appId,
     baseUrl,
     topicMode,
+    qqTargetType,
+    qqTargetOpenid,
+    qqAllowedOpenids,
+    qqMarkdownSupport,
     dailyReportEnabled,
     dailyReportTime,
     handleOpenChange,
@@ -153,7 +190,10 @@ export function AddChatChannelDialog({
             <label className="text-xs font-medium">{t("channelType")}</label>
             <Select
               value={channelType}
-              onValueChange={(v) => setChannelType(v as ChannelType)}
+              onValueChange={(v) => {
+                setChannelType(v as ChannelType)
+                setError(null)
+              }}
             >
               <SelectTrigger>
                 <SelectValue />
@@ -162,17 +202,18 @@ export function AddChatChannelDialog({
                 <SelectItem value="telegram">Telegram</SelectItem>
                 <SelectItem value="lark">{t("lark")}</SelectItem>
                 <SelectItem value="weixin">{t("weixin")}</SelectItem>
+                <SelectItem value="qq">{t("qq")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
 
-          {channelType === "lark" && (
+          {(channelType === "lark" || channelType === "qq") && (
             <div className="space-y-1.5">
               <label className="text-xs font-medium">App ID</label>
               <Input
                 value={appId}
                 onChange={(e) => setAppId(e.target.value)}
-                placeholder="cli_xxxxx"
+                placeholder={channelType === "qq" ? "102xxxxxx" : "cli_xxxxx"}
               />
             </div>
           )}
@@ -193,7 +234,7 @@ export function AddChatChannelDialog({
             </div>
           )}
 
-          {channelType !== "weixin" && (
+          {channelType !== "weixin" && channelType !== "qq" && (
             <div className="space-y-1.5">
               <label className="text-xs font-medium">Chat ID</label>
               <Input
@@ -204,6 +245,82 @@ export function AddChatChannelDialog({
                 }
               />
             </div>
+          )}
+
+          {channelType === "qq" && (
+            <>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium">
+                    {t("qqTargetType")}
+                  </label>
+                  <Select
+                    value={qqTargetType}
+                    onValueChange={(v) =>
+                      setQqTargetType(v as "c2c" | "group")
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="c2c">{t("qqTargetC2c")}</SelectItem>
+                      <SelectItem value="group">
+                        {t("qqTargetGroup")}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="col-span-2 space-y-1.5">
+                  <label className="text-xs font-medium">
+                    {t("qqTargetOpenid")}
+                  </label>
+                  <Input
+                    value={qqTargetOpenid}
+                    onChange={(e) => setQqTargetOpenid(e.target.value)}
+                    placeholder={t("qqTargetOpenidPlaceholder")}
+                  />
+                </div>
+              </div>
+              <p className="-mt-2 text-xs text-muted-foreground">
+                {t("qqTargetOpenidHint")}
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium">
+                  {t("qqAllowedOpenids")}
+                </label>
+                <Input
+                  value={qqAllowedOpenids}
+                  onChange={(e) => setQqAllowedOpenids(e.target.value)}
+                  placeholder={t("qqAllowedOpenidsPlaceholder")}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t("qqAllowedOpenidsHint")}
+                </p>
+              </div>
+
+              <div className="rounded-md border border-border/70 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <label
+                      htmlFor={qqMarkdownId}
+                      className="text-xs font-medium"
+                    >
+                      {t("qqMarkdownSupport")}
+                    </label>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {t("qqMarkdownSupportHint")}
+                    </p>
+                  </div>
+                  <Switch
+                    id={qqMarkdownId}
+                    checked={qqMarkdownSupport}
+                    onCheckedChange={setQqMarkdownSupport}
+                  />
+                </div>
+              </div>
+            </>
           )}
 
           {channelType === "telegram" && (
