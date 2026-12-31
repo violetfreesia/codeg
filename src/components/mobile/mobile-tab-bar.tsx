@@ -12,7 +12,14 @@ import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
 
-import { MOBILE_TABS, type MobileTab } from "./mobile-location"
+import { type MobileTab } from "./mobile-location"
+
+/** The tab roots shown in the mobile navigation chrome (assistant & tasks
+ *  remain routable via deep links, without taking space in the bottom dock). */
+export const MOBILE_NAV_TABS: readonly MobileTab[] = [
+  "conversations",
+  "settings",
+]
 
 export const MOBILE_TAB_ICONS: Record<
   MobileTab,
@@ -40,11 +47,10 @@ const MOBILE_TAB_GLASS =
   "pointer-events-auto bg-background/60 shadow-[0_8px_26px_rgba(0,0,0,0.12)] ring-1 ring-border/80 backdrop-blur-[14px] backdrop-saturate-[1.8] dark:bg-card/60"
 
 /**
- * The tabs along the bottom: a floating capsule of the four tab roots, and
- * set apart from it a round "new conversation" button — which opens a
- * screen above the tab shown rather than being a tab of its own, so the
- * capsule keeps the tab it had. Nothing is painted behind them: the list
- * under them shows through the glass and the gap between the two.
+ * The tabs along the bottom: a single floating 3-slot glass capsule with
+ * Sessions, New conversation, and Settings in order. "New conversation" opens
+ * a draft screen above the active tab rather than being a tab of its own, so
+ * the active tab stays selected underneath.
  * `badges` puts a count (or a dot, for `true`) on a tab's icon.
  */
 export function MobileTabBar({
@@ -68,63 +74,67 @@ export function MobileTabBar({
   iconsOnly?: boolean
 }) {
   const t = useTranslations("Mobile")
+  const renderTab = (tab: MobileTab) => {
+    const Icon = MOBILE_TAB_ICONS[tab]
+    const selected = tab === active
+    return (
+      <li key={tab} className="min-w-0">
+        <button
+          type="button"
+          onClick={() => onSelect(tab)}
+          aria-current={selected ? "page" : undefined}
+          title={iconsOnly ? t(`tabs.${tab}`) : undefined}
+          className={cn(
+            "flex h-full w-full flex-col items-center justify-center gap-px rounded-[calc(var(--radius)*2.7)] text-[0.65625rem] transition-transform active:scale-[0.96]",
+            selected
+              ? "bg-foreground/[0.08] font-semibold text-foreground"
+              : "font-medium text-muted-foreground"
+          )}
+        >
+          <span className="relative">
+            <Icon className={MOBILE_TAB_ICON_SIZE} />
+            <MobileTabBadge value={badges?.[tab]} />
+          </span>
+          <span className={iconsOnly ? "sr-only" : "max-w-full truncate px-1"}>
+            {t(`tabs.${tab}`)}
+          </span>
+        </button>
+      </li>
+    )
+  }
   return (
     <nav
       data-bottom-dock=""
       aria-label={t("tabBar")}
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 select-none pb-[max(var(--safe-bottom),0.625rem)]",
+        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center px-3.5 select-none pb-[max(var(--safe-bottom),0.625rem)]",
         centered && "mx-auto max-w-[30rem]"
       )}
     >
       <ul
         className={cn(
-          "grid h-[3.875rem] min-w-0 flex-1 grid-cols-4 rounded-[calc(var(--radius)*3.1)] p-1",
+          "grid h-[3.875rem] min-w-0 flex-1 grid-cols-3 rounded-[calc(var(--radius)*3.1)] p-1",
           MOBILE_TAB_GLASS
         )}
       >
-        {MOBILE_TABS.map((tab) => {
-          const Icon = MOBILE_TAB_ICONS[tab]
-          const selected = tab === active
-          return (
-            <li key={tab} className="min-w-0">
-              <button
-                type="button"
-                onClick={() => onSelect(tab)}
-                aria-current={selected ? "page" : undefined}
-                title={iconsOnly ? t(`tabs.${tab}`) : undefined}
-                className={cn(
-                  "flex h-full w-full flex-col items-center justify-center gap-px rounded-[calc(var(--radius)*2.7)] text-[0.65625rem] transition-transform active:scale-[0.96]",
-                  selected
-                    ? "bg-foreground/[0.08] font-semibold text-foreground"
-                    : "font-medium text-muted-foreground"
-                )}
-              >
-                <span className="relative">
-                  <Icon className={MOBILE_TAB_ICON_SIZE} />
-                  <MobileTabBadge value={badges?.[tab]} />
-                </span>
-                <span
-                  className={iconsOnly ? "sr-only" : "max-w-full truncate px-1"}
-                >
-                  {t(`tabs.${tab}`)}
-                </span>
-              </button>
-            </li>
-          )
-        })}
+        {renderTab("conversations")}
+        <li className="min-w-0">
+          <button
+            type="button"
+            onClick={onNew}
+            title={iconsOnly ? t("newConversation") : undefined}
+            className="flex h-full w-full flex-col items-center justify-center gap-px rounded-[calc(var(--radius)*2.7)] text-[0.65625rem] font-medium text-foreground transition-transform active:scale-[0.96]"
+          >
+            <span className="relative">
+              <SquarePen className={MOBILE_TAB_ICON_SIZE} aria-hidden />
+            </span>
+            <span className={iconsOnly ? "sr-only" : "max-w-full truncate px-1"}>
+              {t("newConversation")}
+            </span>
+          </button>
+        </li>
+        {renderTab("settings")}
       </ul>
-      <button
-        type="button"
-        onClick={onNew}
-        aria-label={t("newConversation")}
-        className={cn(
-          "flex size-[3.875rem] shrink-0 items-center justify-center rounded-[calc(var(--radius)*3.1)] text-foreground transition-transform active:scale-[0.96]",
-          MOBILE_TAB_GLASS
-        )}
-      >
-        <SquarePen className="size-6" aria-hidden />
-      </button>
     </nav>
   )
 }

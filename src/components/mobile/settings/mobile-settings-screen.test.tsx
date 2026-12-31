@@ -271,9 +271,9 @@ describe("MobileSettingsScreen", () => {
     expect(appearance.getAttribute("aria-current")).toBeNull()
   })
 
-  it("shows the account and the status items", () => {
+  it("hides the SRN account card and shows the status items", () => {
     renderMe()
-    expect(screen.getByTestId("account")).toBeTruthy()
+    expect(screen.queryByTestId("account")).toBeNull()
     expect(screen.getByTestId("mcp")).toBeTruthy()
     expect(screen.getByTestId("alerts")).toBeTruthy()
     expect(screen.getByTestId("remote-access")).toBeTruthy()
@@ -290,18 +290,17 @@ describe("MobileSettingsScreen", () => {
       expect(services.contains(screen.getByTestId(id))).toBe(true)
   })
 
-  it("shows the account inside the relay Shell too", () => {
+  it("keeps the SRN account card hidden inside the relay Shell too", () => {
     h.relayed = true
     renderMe()
-    expect(screen.getByTestId("account")).toBeTruthy()
+    expect(screen.queryByTestId("account")).toBeNull()
     expect(screen.getByTestId("mcp")).toBeTruthy()
   })
 
   it("lets go of its menus and dialogs while it is hidden", () => {
     h.hidden = true
     renderMe()
-    // The account's card stays, so that it is there at once when back.
-    expect(screen.getByTestId("account")).toBeTruthy()
+    expect(screen.queryByTestId("account")).toBeNull()
     expect(screen.queryByTestId("mcp")).toBeNull()
     expect(screen.queryByTestId("commands")).toBeNull()
     expect(h.setFolderDialogOpen).toHaveBeenCalledWith(false)

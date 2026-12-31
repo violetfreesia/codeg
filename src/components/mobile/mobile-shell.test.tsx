@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -187,11 +194,19 @@ afterEach(() => {
 describe("MobileShell", () => {
   it("opens on the conversations and switches tabs in place", () => {
     renderShell()
-    // The assistants' badge: how many have something unread.
+    const nav = screen.getByRole("navigation", { name: M.tabBar })
+    const buttons = within(nav).getAllByRole("button")
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+      M.tabs.conversations,
+      M.newConversation,
+      M.tabs.settings,
+    ])
     expect(
-      screen.getByRole("button", { name: new RegExp(M.tabs.assistant) })
-        .textContent
-    ).toContain("2")
+      screen.queryByRole("button", { name: new RegExp(M.tabs.assistant) })
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: M.tabs.tasks })
+    ).toBeNull()
     expect(
       screen.getByRole("button", {
         name: M.tabs.conversations,
@@ -243,11 +258,11 @@ describe("MobileShell", () => {
       "/mobile?folderId=7&conversationId=42"
     )
     renderShell()
-    fireEvent.click(screen.getByRole("button", { name: M.tabs.tasks }))
-    expect(address()).toBe("/mobile?tab=tasks")
+    fireEvent.click(screen.getByRole("button", { name: M.tabs.settings }))
+    expect(address()).toBe("/mobile?tab=settings")
     hydrate([42])
     await waitFor(() =>
-      expect(address()).toBe("/mobile?tab=tasks&v=conv&id=42")
+      expect(address()).toBe("/mobile?tab=settings&v=conv&id=42")
     )
   })
 

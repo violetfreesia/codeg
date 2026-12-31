@@ -5,8 +5,9 @@ import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
 
-import { MOBILE_TABS, type MobileTab } from "./mobile-location"
+import { type MobileTab } from "./mobile-location"
 import {
+  MOBILE_NAV_TABS,
   MOBILE_TAB_ICONS,
   MOBILE_TAB_ICON_SIZE,
   MobileTabBadge,
@@ -84,7 +85,7 @@ export function MobileTabRail({
         <SquarePen className="size-[1.375rem]" aria-hidden />
       </button>
       <ul className="flex w-full flex-col gap-1 px-1">
-        {MOBILE_TABS.map((tab) => {
+        {MOBILE_NAV_TABS.map((tab) => {
           const Icon = MOBILE_TAB_ICONS[tab]
           const selected = tab === active
           return (
