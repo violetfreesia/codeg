@@ -2,6 +2,7 @@
 //! the agent keeps it (never refreshing it), asks once, and maps the answer
 //! with pure functions that the tests drive from recorded samples.
 
+pub mod acp_quota;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;

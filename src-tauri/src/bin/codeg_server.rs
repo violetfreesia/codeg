@@ -369,6 +369,7 @@ async fn async_main(
         event_bus_metrics.clone(),
     ));
     let emitter = EventEmitter::web_only(broadcaster.clone(), acp_event_bus.clone());
+    codeg_lib::usage_limits::service::set_emitter(emitter.clone());
 
     // Build AppState
     let pet_state_handle = codeg_lib::pet_state_mapper::new_pet_state_handle();

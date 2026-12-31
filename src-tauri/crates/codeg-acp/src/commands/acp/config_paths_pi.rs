@@ -536,9 +536,11 @@ pub(super) async fn query_pi_model_catalog(
             // exits on stdin EOF without waiting for that — so a query this short
             // could cut a token rotation off mid-flight. Offline, pi still lists
             // the same models from its registry and auth store.
+            // Keep extensions enabled (no `--no-extensions`) so extensions that
+            // dynamically call `pi.registerProvider(...)` (e.g. gateway plugins)
+            // appear in the model catalog and built-in provider picker.
             "--offline",
             "--no-session",
-            "--no-extensions",
             "--no-skills",
             "--no-prompt-templates",
             "--no-context-files",
