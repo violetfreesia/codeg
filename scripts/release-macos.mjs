@@ -9,7 +9,7 @@
  *   --version <ver>   Explicit version (e.g. 0.62.0-p.1). Defaults to auto-increment.
  *   --draft           Upload assets and keep the GitHub Release as a draft.
  *   --push            Push current branch to origin before creating the release.
- *   --skip-frontend   Reuse existing `out/` instead of running `pnpm build`.
+ *   --skip-frontend   Reuse existing `out/` if its built CODEG_APP_VERSION matches the target version (otherwise rebuilds).
  *   --with-speech     Build/stage the local `codeg-speech` engine (requires cmake; skipped by default).
  *   --skip-speech     Skip building/staging `codeg-speech` (default).
  *   --allow-dirty     Allow running with uncommitted changes in the repo.
@@ -28,6 +28,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -416,6 +417,25 @@ function withStampedVersion(version, fn) {
   }
 }
 
+/**
+ * Detect the CODEG_APP_VERSION inlined into an existing `out/` static export.
+ * Returns the version string if found, or null when missing/unrecognized.
+ */
+function readBuiltFrontendVersion(outDir) {
+  if (!existsSync(join(outDir, "index.html"))) return null
+  const chunksDir = join(outDir, "_next", "static", "chunks")
+  if (!existsSync(chunksDir)) return null
+  const swVersionPattern =
+    /navigator\.serviceWorker\.register\([^;{]*?["'](\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']/
+  for (const entry of readdirSync(chunksDir)) {
+    if (!entry.endsWith(".js")) continue
+    const content = readFileSync(join(chunksDir, entry), "utf8")
+    const match = content.match(swVersionPattern)
+    if (match) return match[1]
+  }
+  return null
+}
+
 function buildAndSign(version, speechDir, opts) {
   const signingPrivateKey =
     process.env.TAURI_SIGNING_PRIVATE_KEY ||
@@ -433,14 +453,33 @@ function buildAndSign(version, speechDir, opts) {
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: DEFAULT_KEY_PASS,
   }
 
+  const outDir = join(REPO_ROOT, "out")
+  let shouldBuildFrontend = !opts.skipFrontend
   if (opts.skipFrontend) {
-    if (!existsSync(join(REPO_ROOT, "out"))) {
-      die("--skip-frontend was set, but `out/` does not exist.")
+    const builtVersion = readBuiltFrontendVersion(outDir)
+    if (builtVersion === version) {
+      log(
+        `4/7 Skipping frontend build (--skip-frontend), reusing existing out/ (version ${builtVersion})...`
+      )
+    } else {
+      warn(
+        builtVersion
+          ? `Ignoring --skip-frontend: existing out/ was built for ${builtVersion}, but target release is ${version}. Rebuilding frontend...`
+          : `Ignoring --skip-frontend: could not verify built frontend version in out/ (expected ${version}). Rebuilding frontend...`
+      )
+      shouldBuildFrontend = true
     }
-    log("4/7 Skipping frontend build (--skip-frontend), reusing existing out/...")
-  } else {
+  }
+
+  if (shouldBuildFrontend) {
     log("4/7 Building static frontend (`pnpm build`)...")
     runInherited("pnpm", ["build"], { env: buildEnv })
+    const builtVersion = readBuiltFrontendVersion(outDir)
+    if (builtVersion && builtVersion !== version) {
+      die(
+        `Frontend build version mismatch: out/ has ${builtVersion}, expected ${version}.`
+      )
+    }
   }
 
   log("5/7 Staging sidecars and signing codeg-computer-helper.app...")
