@@ -129,58 +129,27 @@ export function CommandDropdown() {
     setSelectedCommandIdState(getSelectedCommandId(folderId))
   }, [folderId])
 
-  // Monotonic epoch guarding async command loads: bumped on every folder change
-  // (load effect below) and on every refreshCommands call, so a slow response
-  // for a previous folder or a superseded refresh can't overwrite newer state.
+  // Monotonic epoch guarding async command reads: bumped on every
+  // refreshCommands call, so a slow answer for a previous folder or a
+  // superseded read can't overwrite newer state.
   const loadEpochRef = useRef(0)
 
+  // Reads the folder's commands, `package.json` included: a script added or
+  // removed since they were last read shows up here. The host only touches
+  // what it imported itself, so a command the user changed or deleted stays
+  // as the user left it.
   const refreshCommands = useCallback(async () => {
     if (!folderId) return
     const epoch = (loadEpochRef.current += 1)
     setGlobalCommands(listGlobalCommands())
     try {
-      const list = await listFolderCommands(folderId)
+      const list = folderPath
+        ? await bootstrapFolderCommandsFromPackageJson(folderId, folderPath)
+        : await listFolderCommands(folderId)
       if (epoch !== loadEpochRef.current) return
       setCommands(list)
     } catch (err) {
       console.error("Failed to load commands:", err)
-    }
-  }, [folderId])
-
-  useEffect(() => {
-    if (!folderId) return
-    loadEpochRef.current += 1
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage read paired with the async folder-command load below
-    setGlobalCommands(listGlobalCommands())
-    let ignore = false
-    const loadCommands = async () => {
-      try {
-        setBootstrapping(false)
-        const data = await listFolderCommands(folderId)
-        if (ignore) return
-
-        if (data.length > 0 || !folderPath) {
-          setCommands(data)
-          return
-        }
-
-        setBootstrapping(true)
-        const bootstrapped = await bootstrapFolderCommandsFromPackageJson(
-          folderId,
-          folderPath
-        )
-        if (!ignore) setCommands(bootstrapped)
-      } catch (err) {
-        console.error("Failed to load commands:", err)
-      } finally {
-        if (!ignore) setBootstrapping(false)
-      }
-    }
-
-    loadCommands()
-
-    return () => {
-      ignore = true
     }
   }, [folderId, folderPath])
 
@@ -197,6 +166,39 @@ export function CommandDropdown() {
     window.addEventListener("storage", onStorage)
     return () => window.removeEventListener("storage", onStorage)
   }, [])
+
+  // Keep the list in step with `package.json` without the user having to ask:
+  // read it when the folder opens, when the menu opens, and whenever the user
+  // comes back to the window — a script an agent added or removed is there
+  // without a reload.
+  useEffect(() => {
+    if (!folderId) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only read paired with the async command read below (hydration-safe)
+    setGlobalCommands(listGlobalCommands())
+    let ignore = false
+    const read = (first: boolean) => {
+      // A folder with no commands yet imports its package.json scripts; the
+      // add button says it is loading while that first read runs.
+      if (first) {
+        setBootstrapping(true)
+      }
+      void refreshCommands().finally(() => {
+        if (!ignore) setBootstrapping(false)
+      })
+    }
+    const refresh = () => read(false)
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh()
+    }
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", onVisibility)
+    read(true)
+    return () => {
+      ignore = true
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [folderId, refreshCommands])
 
   const runCommand = useCallback(
     async (cmd: FolderCommand) => {
@@ -350,7 +352,11 @@ export function CommandDropdown() {
         // `--muted`, so a `bg-muted`/`bg-accent` hover would be invisible against
         // it in light mode.
         <div className="group/cmd flex items-center rounded-4xl text-xs transition-colors hover:bg-foreground/10">
-          <DropdownMenu>
+          <DropdownMenu
+            onOpenChange={(open) => {
+              if (open) void refreshCommands()
+            }}
+          >
             <DropdownMenuTrigger asChild>
               <button
                 type="button"

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { bootstrapFolderCommandsFromPackageJson } from "@/lib/api"
 import {
   GLOBAL_COMMANDS_STORAGE_KEY,
   createGlobalCommand,
@@ -25,6 +26,8 @@ const h = vi.hoisted(() => ({
   isLocal: false,
   // What the folder's host lists; null for its one "dev" command (`command`).
   hostCommands: null as unknown[] | null,
+  // What importing the folder's package.json answers; null for nothing new.
+  importedCommands: null as unknown[] | null,
   tabs: [] as { id: string }[],
   t: (key: string) => key,
 }))
@@ -46,23 +49,27 @@ vi.mock("@/contexts/terminal-context", () => ({
     tabs: h.tabs,
   }),
 }))
+/** The folder's one "dev" command (`command`), as its host lists it. */
+function devCommand(): FolderCommand {
+  return {
+    id: 5,
+    folder_id: 1,
+    name: "dev",
+    command: h.command,
+    sort_order: 0,
+    run_local: h.isLocal,
+    created_at: "",
+    updated_at: "",
+  }
+}
+
 vi.mock("@/lib/api", () => ({
-  listFolderCommands: vi.fn(
-    async () =>
-      h.hostCommands ?? [
-        {
-          id: 5,
-          folder_id: 1,
-          name: "dev",
-          command: h.command,
-          sort_order: 0,
-          run_local: h.isLocal,
-          created_at: "",
-          updated_at: "",
-        },
-      ]
+  listFolderCommands: vi.fn(async () => h.hostCommands ?? [devCommand()]),
+  // The folder's commands as `package.json` leaves them — the first read goes
+  // through here too; null for what its host lists.
+  bootstrapFolderCommandsFromPackageJson: vi.fn(
+    async () => h.importedCommands ?? h.hostCommands ?? [devCommand()]
   ),
-  bootstrapFolderCommandsFromPackageJson: vi.fn(async () => []),
   runLocalCommand: h.runLocal,
   terminalStop: h.stop,
   terminalKill: h.kill,
@@ -86,6 +93,37 @@ function hostCommand(
   }
 }
 
+function namedCommand(
+  id: number,
+  name: string,
+  command: string
+): FolderCommand {
+  return {
+    id,
+    folder_id: 1,
+    name,
+    command,
+    sort_order: id,
+    run_local: false,
+    created_at: "",
+    updated_at: "",
+  }
+}
+
+// jsdom has no `PointerEvent`, so `fireEvent.pointerDown` yields a bare `Event`
+// with no `button` — which Radix reads to tell a left-click apart. Dispatch a
+// real `MouseEvent` under the pointer-event name instead.
+function openMenu(trigger: Element) {
+  fireEvent(
+    trigger,
+    new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    })
+  )
+}
+
 describe("CommandDropdown", () => {
   beforeEach(() => {
     h.stop.mockClear()
@@ -101,6 +139,8 @@ describe("CommandDropdown", () => {
     h.command = "pnpm dev"
     h.isLocal = false
     h.hostCommands = null
+    h.importedCommands = null
+    vi.mocked(bootstrapFolderCommandsFromPackageJson).mockClear()
     h.tabs = []
     useCommandTerminalLinkStore.setState({ links: {} })
     localStorage.clear()
@@ -306,5 +346,57 @@ describe("CommandDropdown", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: null }))
     })
     expect(await screen.findByText("addCommand")).toBeInTheDocument()
+  })
+
+  it("reads the folder's package.json when the folder opens", async () => {
+    h.importedCommands = [namedCommand(6, "ext:types", "pnpm run ext:types")]
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    expect(bootstrapFolderCommandsFromPackageJson).toHaveBeenCalledWith(
+      1,
+      "/repo"
+    )
+    expect(screen.getByText("ext:types")).toBeInTheDocument()
+  })
+
+  it("reads the folder's commands again, package.json included, when the window regains focus", async () => {
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    // The project's package.json has gained a script since the folder's
+    // commands were last read.
+    h.importedCommands = [
+      namedCommand(5, "dev", "pnpm dev"),
+      namedCommand(6, "ext:types", "pnpm run ext:types"),
+    ]
+    vi.mocked(bootstrapFolderCommandsFromPackageJson).mockClear()
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"))
+    })
+    await waitFor(() =>
+      expect(bootstrapFolderCommandsFromPackageJson).toHaveBeenCalledWith(
+        1,
+        "/repo"
+      )
+    )
+    openMenu(screen.getByText("dev"))
+    expect(await screen.findByText("ext:types")).toBeInTheDocument()
+  })
+
+  it("reads the folder's commands again when its menu opens", async () => {
+    render(<CommandDropdown />)
+    await screen.findByTitle("runCommandTitle")
+    h.importedCommands = [
+      namedCommand(5, "dev", "pnpm dev"),
+      namedCommand(6, "ext:types", "pnpm run ext:types"),
+    ]
+    vi.mocked(bootstrapFolderCommandsFromPackageJson).mockClear()
+
+    openMenu(screen.getByText("dev"))
+    expect(await screen.findByText("ext:types")).toBeInTheDocument()
+    expect(bootstrapFolderCommandsFromPackageJson).toHaveBeenCalledWith(
+      1,
+      "/repo"
+    )
   })
 })

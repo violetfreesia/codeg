@@ -170,38 +170,16 @@ pub async fn bootstrap_folder_commands_from_package_json(
     Json(params): Json<BootstrapFolderCommandsParams>,
 ) -> Result<Json<Vec<FolderCommandInfo>>, AppCommandError> {
     let db = &state.db;
-
-    let include_local = params.include_local;
-    let existing = folder_command_service::list_by_folder(&db.conn, params.folder_id)
-        .await
-        .map_err(AppCommandError::from)?;
-    if !existing.is_empty() {
-        return Ok(Json(visible_to_client(existing, include_local)));
-    }
-
-    let commands_to_create = tokio::task::spawn_blocking(move || {
-        crate::commands::folder_commands::load_package_scripts_as_commands(&params.folder_path)
-    })
+    // The same import the desktop command runs: scripts added since the
+    // folder's commands were first read are picked up here too.
+    let result = crate::commands::folder_commands::sync_folder_commands_from_package_json(
+        &db.conn,
+        params.folder_id,
+        &params.folder_path,
+    )
     .await
-    .map_err(|e| {
-        AppCommandError::new(
-            crate::app_error::AppErrorCode::TaskExecutionFailed,
-            format!("bootstrap task failed: {e}"),
-        )
-    })?;
-
-    if commands_to_create.is_empty() {
-        return Ok(Json(existing));
-    }
-
-    folder_command_service::create_many(&db.conn, params.folder_id, &commands_to_create)
-        .await
-        .map_err(AppCommandError::from)?;
-
-    let result = folder_command_service::list_by_folder(&db.conn, params.folder_id)
-        .await
-        .map_err(AppCommandError::from)?;
-    Ok(Json(visible_to_client(result, include_local)))
+    .map_err(AppCommandError::from)?;
+    Ok(Json(visible_to_client(result, params.include_local)))
 }
 
 #[cfg(test)]
