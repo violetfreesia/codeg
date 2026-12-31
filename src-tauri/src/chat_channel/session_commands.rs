@@ -1145,6 +1145,7 @@ pub struct SubmittedPermissionResponse {
     pending: crate::acp::ext_permission::PendingSettlement,
     approve: bool,
     always: bool,
+    allow_auto_approve_update: bool,
     channel_id: i32,
     sender_id: String,
     tool_description: String,
@@ -1198,13 +1199,9 @@ pub async fn submit_permission_response_matching(
     bridge: &Arc<Mutex<SessionBridge>>,
     lang: Lang,
 ) -> PermissionResponseStep {
+    let expected_tag = expected_request_tag.filter(|t| !t.is_empty());
     let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            return PermissionResponseStep::Replied(RichMessage::info(i18n::no_active_session(
-                lang,
-            )));
-        }
+        Ok(s) => s,
         Err(e) => {
             return PermissionResponseStep::Replied(RichMessage::error(format!(
                 "{}{e}",
@@ -1213,55 +1210,136 @@ pub async fn submit_permission_response_matching(
         }
     };
 
-    let (pending, option_id) = {
+    enum MatchedPermission {
+        Ready {
+            connection_id: String,
+            request_id: String,
+            tool_description: String,
+            option_id: String,
+            allow_auto_approve_update: bool,
+        },
+        MissingOption,
+        NotFound {
+            stale_binding_id: Option<i32>,
+            had_active_session: bool,
+        },
+    }
+
+    let matched = {
         let mut bridge_guard = bridge.lock().await;
-        let session = match bridge_guard.get_mut(&session_ref.connection_id) {
-            Some(s) => s,
-            None => {
-                if let Some(binding_id) = session_ref.binding_id {
-                    let _ = thread_binding_service::clear_connection(db, binding_id).await;
+        let mut stale_binding_id = None;
+        let mut had_active_session = false;
+        let mut from_bridged = None;
+
+        if let Some(sref) = &session_ref {
+            if let Some(session) = bridge_guard.get_mut(&sref.connection_id) {
+                had_active_session = true;
+                if let Some(pending) = session.permission_pending.take() {
+                    let tag_matches = expected_tag.is_none_or(|tag| {
+                        crate::chat_channel::types::permission_callback_tag(&pending.request_id)
+                            == tag
+                    });
+                    if tag_matches {
+                        let option = if approve {
+                            PermissionOptionInfo::allow_once_in(&pending.options)
+                        } else {
+                            PermissionOptionInfo::reject_once_in(&pending.options)
+                        };
+                        if let Some(option_id) = option.map(|o| o.option_id.clone()) {
+                            from_bridged = Some(MatchedPermission::Ready {
+                                connection_id: sref.connection_id.clone(),
+                                request_id: pending.request_id,
+                                tool_description: pending.tool_description,
+                                option_id,
+                                allow_auto_approve_update: true,
+                            });
+                        } else {
+                            session.permission_pending = Some(pending);
+                            from_bridged = Some(MatchedPermission::MissingOption);
+                        }
+                    } else {
+                        // Different tag: keep the bridged pending permission untouched and fall
+                        // through so a desktop approval card button on the same channel can match.
+                        session.permission_pending = Some(pending);
+                    }
                 }
-                return PermissionResponseStep::Replied(RichMessage::info(
-                    i18n::no_active_session_found(lang),
-                ));
-            }
-        };
-        let Some(pending) = session.permission_pending.take() else {
-            return PermissionResponseStep::Replied(RichMessage::info(
-                i18n::no_pending_permission(lang),
-            ));
-        };
-        if let Some(tag) = expected_request_tag.filter(|t| !t.is_empty()) {
-            if crate::chat_channel::types::permission_callback_tag(&pending.request_id) != tag {
-                // Stale button click: restore the current pending permission untouched.
-                session.permission_pending = Some(pending);
-                return PermissionResponseStep::Replied(RichMessage::info(
-                    i18n::no_pending_permission(lang),
-                ));
+            } else {
+                stale_binding_id = sref.binding_id;
             }
         }
-        // A one-time answer, found by kind: see `allow_once_in`.
-        let option = if approve {
-            PermissionOptionInfo::allow_once_in(&pending.options)
-        } else {
-            PermissionOptionInfo::reject_once_in(&pending.options)
-        };
-        let Some(option_id) = option.map(|o| o.option_id.clone()) else {
-            // Left waiting, for the card in codeg or the other command.
-            session.permission_pending = Some(pending);
-            return PermissionResponseStep::Replied(RichMessage::info(if approve {
-                i18n::no_allow_once_option(lang)
+
+        if let Some(found) = from_bridged {
+            found
+        } else if let Some(global) = bridge_guard.take_global_permission(channel_id, expected_tag) {
+            let option = if approve {
+                PermissionOptionInfo::allow_once_in(&global.options)
             } else {
-                i18n::no_reject_once_option(lang)
-            }));
-        };
-        (pending, option_id)
+                PermissionOptionInfo::reject_once_in(&global.options)
+            };
+            if let Some(option_id) = option.map(|o| o.option_id.clone()) {
+                MatchedPermission::Ready {
+                    connection_id: global.connection_id,
+                    request_id: global.request_id,
+                    tool_description: global.tool_description,
+                    option_id,
+                    allow_auto_approve_update: false,
+                }
+            } else {
+                bridge_guard.record_global_permission(global);
+                MatchedPermission::MissingOption
+            }
+        } else {
+            MatchedPermission::NotFound {
+                stale_binding_id,
+                had_active_session,
+            }
+        }
     };
+
+    let (connection_id, request_id, tool_description, option_id, allow_auto_approve_update) =
+        match matched {
+            MatchedPermission::Ready {
+                connection_id,
+                request_id,
+                tool_description,
+                option_id,
+                allow_auto_approve_update,
+            } => (
+                connection_id,
+                request_id,
+                tool_description,
+                option_id,
+                allow_auto_approve_update,
+            ),
+            MatchedPermission::MissingOption => {
+                return PermissionResponseStep::Replied(RichMessage::info(if approve {
+                    i18n::no_allow_once_option(lang)
+                } else {
+                    i18n::no_reject_once_option(lang)
+                }));
+            }
+            MatchedPermission::NotFound {
+                stale_binding_id,
+                had_active_session,
+            } => {
+                if let Some(binding_id) = stale_binding_id {
+                    let _ = thread_binding_service::clear_connection(db, binding_id).await;
+                }
+                let notice = if expected_tag.is_some() || had_active_session {
+                    i18n::no_pending_permission(lang)
+                } else if session_ref.is_some() {
+                    i18n::no_active_session_found(lang)
+                } else {
+                    i18n::no_active_session(lang)
+                };
+                return PermissionResponseStep::Replied(RichMessage::info(notice));
+            }
+        };
 
     match conn_mgr
         .submit_permission_answer(
-            &session_ref.connection_id,
-            &pending.request_id,
+            &connection_id,
+            &request_id,
             &option_id,
             PermissionAnswerOrigin::ChatChannel,
         )
@@ -1271,9 +1349,10 @@ pub async fn submit_permission_response_matching(
             pending: settlement,
             approve,
             always,
+            allow_auto_approve_update,
             channel_id,
             sender_id: sender_id.to_string(),
-            tool_description: pending.tool_description,
+            tool_description,
             lang,
         }),
         Err(e) => PermissionResponseStep::Replied(RichMessage::error(format!(
@@ -1313,8 +1392,9 @@ impl SubmittedPermissionResponse {
             }
         }
 
-        // Update auto_approve if requested
-        if self.always && self.approve {
+        // Update auto_approve if requested on a bridged chat session.
+        let enabled_auto_approve = self.allow_auto_approve_update && self.always && self.approve;
+        if enabled_auto_approve {
             let _ = sender_context_service::update_auto_approve(
                 db,
                 self.channel_id,
@@ -1331,7 +1411,7 @@ impl SubmittedPermissionResponse {
         };
 
         let mut msg = RichMessage::info(format!("{}: {}", action, self.tool_description));
-        if self.always && self.approve {
+        if enabled_auto_approve {
             msg = msg.with_field("", i18n::auto_approve_enabled(lang));
         }
         msg.with_title(i18n::permission_response_title(lang))
@@ -3347,6 +3427,150 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "selecting when only closed folders exist must not reopen or broadcast"
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_global_permission_answers_without_bridged_session_or_auto_approve() {
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let target = ChannelMessageTarget::channel(channel_id);
+        let conn_mgr = ConnectionManager::new();
+        let mut rx = conn_mgr
+            .insert_test_connection_live(
+                "desktop-conn",
+                AgentType::ClaudeCode,
+                None,
+                EventEmitter::Noop,
+            )
+            .await;
+
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let mut channels = std::collections::HashSet::new();
+        channels.insert(channel_id);
+        bridge.lock().await.record_global_permission(
+            crate::chat_channel::session_bridge::GlobalPendingPermission::new(
+                "desktop-conn".to_string(),
+                "req-1".to_string(),
+                "Bash: cp a b".to_string(),
+                decline_first_options(),
+                channels,
+            ),
+        );
+
+        let (reply, answered) = tokio::join!(
+            async {
+                match submit_permission_response_matching(
+                    true,
+                    true,
+                    Some("req-1"),
+                    &db.conn,
+                    channel_id,
+                    "sender-1",
+                    &target,
+                    &conn_mgr,
+                    &bridge,
+                    Lang::En,
+                )
+                .await
+                {
+                    PermissionResponseStep::Submitted(s) => s.finish(&db.conn).await,
+                    PermissionResponseStep::Replied(msg) => msg,
+                }
+            },
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::Settled,
+            ),
+        );
+
+        assert_eq!(answered.as_deref(), Some("allow-once"));
+        assert!(reply.body.contains("Bash: cp a b"), "got {:?}", reply.body);
+        assert!(
+            reply.fields.is_empty(),
+            "desktop approval must not claim auto-approve was enabled"
+        );
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("sender context");
+        assert!(
+            !ctx.auto_approve,
+            "desktop approval must not flip sender_context.auto_approve"
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_global_permission_button_does_not_disturb_bridged_session_permission() {
+        let db = fresh_in_memory_db().await;
+        let (channel_id, target, conn_mgr, mut bridged_rx, bridge) =
+            pending_permission_session(&db, decline_first_options()).await;
+        let mut desktop_rx = conn_mgr
+            .insert_test_connection_live(
+                "desktop-conn",
+                AgentType::ClaudeCode,
+                None,
+                EventEmitter::Noop,
+            )
+            .await;
+
+        let mut channels = std::collections::HashSet::new();
+        channels.insert(channel_id);
+        bridge.lock().await.record_global_permission(
+            crate::chat_channel::session_bridge::GlobalPendingPermission::new(
+                "desktop-conn".to_string(),
+                "desktop-req".to_string(),
+                "Bash: ls".to_string(),
+                decline_first_options(),
+                channels,
+            ),
+        );
+
+        let desktop_answer = async {
+            match desktop_rx.recv().await {
+                Some(ConnectionCommand::RespondPermission {
+                    request_id,
+                    option_id,
+                    origin,
+                    reply,
+                }) => {
+                    assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
+                    assert_eq!(request_id, "desktop-req");
+                    let _ = reply.send(crate::acp::ext_permission::PermissionSettlement::Settled);
+                    Some(option_id)
+                }
+                _ => panic!("expected RespondPermission command"),
+            }
+        };
+
+        let (_, answered) = tokio::join!(
+            async {
+                match submit_permission_response_matching(
+                    false,
+                    false,
+                    Some("desktop-req"),
+                    &db.conn,
+                    channel_id,
+                    "sender-1",
+                    &target,
+                    &conn_mgr,
+                    &bridge,
+                    Lang::En,
+                )
+                .await
+                {
+                    PermissionResponseStep::Submitted(s) => s.finish(&db.conn).await,
+                    PermissionResponseStep::Replied(msg) => msg,
+                }
+            },
+            desktop_answer,
+        );
+
+        assert_eq!(answered.as_deref(), Some("reject"));
+        assert_eq!(answered_option(&mut bridged_rx), None);
+        assert_eq!(
+            pending_request_id(&bridge).await.as_deref(),
+            Some("req-1"),
+            "bridged pending permission must remain untouched"
         );
     }
 }

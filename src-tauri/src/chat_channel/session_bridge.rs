@@ -5,7 +5,9 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 
 use crate::acp::types::PermissionOptionInfo;
-use crate::chat_channel::types::{ChannelMessageTarget, SentMessageId};
+use crate::chat_channel::types::{
+    permission_callback_tag, ChannelMessageTarget, SentMessageId,
+};
 use crate::models::agent::AgentType;
 
 pub struct PendingPermission {
@@ -13,6 +15,37 @@ pub struct PendingPermission {
     pub tool_description: String,
     pub options: Vec<PermissionOptionInfo>,
     pub sent_message_id: Option<SentMessageId>,
+}
+
+/// A pending permission request from a non-bridged (desktop / web) session
+/// pushed as an interactive approval card to one or more IM channels.
+pub struct GlobalPendingPermission {
+    pub connection_id: String,
+    pub request_id: String,
+    pub request_tag: String,
+    pub tool_description: String,
+    pub options: Vec<PermissionOptionInfo>,
+    pub channel_ids: HashSet<i32>,
+}
+
+impl GlobalPendingPermission {
+    pub fn new(
+        connection_id: String,
+        request_id: String,
+        tool_description: String,
+        options: Vec<PermissionOptionInfo>,
+        channel_ids: HashSet<i32>,
+    ) -> Self {
+        let request_tag = permission_callback_tag(&request_id);
+        Self {
+            connection_id,
+            request_id,
+            request_tag,
+            tool_description,
+            options,
+            channel_ids,
+        }
+    }
 }
 
 pub struct ActiveSession {
@@ -86,6 +119,11 @@ impl ActiveSession {
 /// (a `Lagged` gap, or a removal that lands after that event).
 const ENDED_SESSIONS_CAP: usize = 256;
 
+/// Upper bound on tracked non-bridged (desktop / web) permission requests.
+/// Normal cleanup happens on `PermissionResolved` and `Disconnected`; the cap
+/// guards against a lagged event bus dropping those cleanup signals.
+const GLOBAL_PERMISSIONS_CAP: usize = 64;
+
 /// The connections an IM channel session drives right now (plan deltas
 /// D11): such a session is under the channel's own permission policy
 /// (`auto_approve`, `/approve`, `/deny`), so the extensions' permission hook
@@ -139,6 +177,11 @@ pub struct SessionBridge {
     /// know which conversation that error belongs to.
     ended: HashMap<String, i32>,
     ended_order: VecDeque<String>,
+    /// Pending permission requests pushed from non-bridged (desktop / web)
+    /// connections, ordered oldest → newest so plain `/approve` / `/deny`
+    /// answers the most recent card on a channel while button callbacks match
+    /// by `request_tag`.
+    global_permissions: VecDeque<GlobalPendingPermission>,
 }
 
 impl SessionBridge {
@@ -308,6 +351,49 @@ impl SessionBridge {
 
     pub fn all_sessions_mut(&mut self) -> impl Iterator<Item = &mut ActiveSession> {
         self.sessions.values_mut()
+    }
+
+    /// Record (or refresh) a pending permission pushed from a non-bridged
+    /// connection so chat channels can answer it via card buttons or `/approve`.
+    pub fn record_global_permission(&mut self, pending: GlobalPendingPermission) {
+        self.global_permissions.retain(|p| {
+            !(p.connection_id == pending.connection_id && p.request_id == pending.request_id)
+        });
+        self.global_permissions.push_back(pending);
+        while self.global_permissions.len() > GLOBAL_PERMISSIONS_CAP {
+            self.global_permissions.pop_front();
+        }
+    }
+
+    /// Take a pending non-bridged permission pushed to `channel_id`.
+    /// When `expected_request_tag` is given, matches that exact card tag;
+    /// otherwise takes the most recently pushed request for `channel_id`.
+    pub fn take_global_permission(
+        &mut self,
+        channel_id: i32,
+        expected_request_tag: Option<&str>,
+    ) -> Option<GlobalPendingPermission> {
+        let tag = expected_request_tag.filter(|t| !t.is_empty());
+        let pos = self.global_permissions.iter().rposition(|p| {
+            p.channel_ids.contains(&channel_id)
+                && match tag {
+                    Some(expected) => p.request_tag == expected,
+                    None => true,
+                }
+        })?;
+        self.global_permissions.remove(pos)
+    }
+
+    /// Remove a specific non-bridged permission (e.g. on `PermissionResolved`).
+    pub fn remove_global_permission(&mut self, connection_id: &str, request_id: &str) {
+        self.global_permissions
+            .retain(|p| !(p.connection_id == connection_id && p.request_id == request_id));
+    }
+
+    /// Clear all non-bridged permissions belonging to a disconnected connection.
+    pub fn clear_global_permissions_for_connection(&mut self, connection_id: &str) {
+        self.global_permissions
+            .retain(|p| p.connection_id != connection_id);
     }
 }
 

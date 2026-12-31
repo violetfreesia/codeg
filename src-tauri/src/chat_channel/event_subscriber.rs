@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,15 +7,19 @@ use sea_orm::DatabaseConnection;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::i18n::Lang;
+use super::i18n::{self, Lang};
 use super::manager::ChatChannelManager;
 use super::message_formatter;
-use super::session_bridge::SessionBridge;
-use super::types::RichMessage;
+use super::session_bridge::{GlobalPendingPermission, SessionBridge};
+use super::tool_detail::format_tool_call_detail;
+use super::types::{
+    permission_callback_tag, ButtonStyle, InteractiveMessage, MessageButton, MessageLevel,
+    RichMessage,
+};
 use super::webhook::{ParentSession, SessionContext};
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
-use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
+use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope, PermissionOptionInfo};
 use crate::db::entities::conversation;
 use crate::db::service::{
     app_metadata_service, chat_channel_message_log_service, chat_channel_service,
@@ -44,6 +48,7 @@ const SUB_SESSION_QUIET_EVENTS: &[&str] = &["turn_complete", "error"];
 const CONFIG_CACHE_TTL_SECS: u64 = 30;
 
 const MESSAGE_LANGUAGE_KEY: &str = "chat_message_language";
+const COMMAND_PREFIX_KEY: &str = "chat_command_prefix";
 const EVENT_FILTER_KEY: &str = "chat_event_filter";
 const EVENT_WEBHOOKS_KEY: &str = "chat_event_webhooks";
 /// `"true"` when only top-level sessions may send `SUB_SESSION_QUIET_EVENTS`.
@@ -69,6 +74,7 @@ struct CachedChannel {
 
 struct EventConfigCache {
     lang: Lang,
+    command_prefix: String,
     global_filter: Option<Vec<String>>,
     /// Whether `global_filter` currently reflects a clean read for the latest
     /// observed config. While it does NOT, the filter is UNKNOWN and
@@ -113,6 +119,7 @@ impl EventConfigCache {
     fn new() -> Self {
         Self {
             lang: Lang::default(),
+            command_prefix: "/".to_string(),
             global_filter: None,
             // Unknown until the first clean read; process_envelope fails closed.
             filter_known: false,
@@ -150,6 +157,12 @@ impl EventConfigCache {
 
         if let Ok(Some(val)) = app_metadata_service::get_value(db, MESSAGE_LANGUAGE_KEY).await {
             self.lang = Lang::from_str_lossy(&val);
+        }
+
+        if let Ok(Some(val)) = app_metadata_service::get_value(db, COMMAND_PREFIX_KEY).await {
+            if !val.is_empty() {
+                self.command_prefix = val;
+            }
         }
 
         // Global event filter — the gate governing ALL delivery. Treat it as
@@ -278,7 +291,15 @@ impl ConnectionDirectory {
             | AcpEvent::ConnectionReplaced { .. } => {
                 self.linked.remove(&envelope.connection_id);
                 // Nothing after this needs the connection's conversation.
-                bridge.lock().await.forget_ended(&envelope.connection_id);
+                let mut guard = bridge.lock().await;
+                guard.forget_ended(&envelope.connection_id);
+                guard.clear_global_permissions_for_connection(&envelope.connection_id);
+            }
+            AcpEvent::PermissionResolved { request_id, .. } => {
+                bridge
+                    .lock()
+                    .await
+                    .remove_global_permission(&envelope.connection_id, request_id);
             }
             _ if !self.linked.contains_key(&envelope.connection_id) => {
                 let bridged = bridge
@@ -516,12 +537,13 @@ async fn process_envelope(
         return;
     }
 
-    // The conversation behind the connection: needed for the webhook body and
-    // for the top-level-only gate. Resolved only when one of them will use it,
-    // so the common no-webhook IM-only path does no extra DB reads.
+    // The conversation behind the connection: needed for the webhook body,
+    // the top-level-only gate, and desktop permission cards (so users can tell
+    // which desktop session / agent is asking).
     let gate_applies =
         config.top_level_only && SUB_SESSION_QUIET_EVENTS.contains(&event_type.as_str());
-    let session = if gate_applies || !config.webhooks.is_empty() {
+    let session = if gate_applies || !config.webhooks.is_empty() || event_type == "permission_request"
+    {
         resolve_session_context(db_conn, directory, bridge, &envelope.connection_id).await
     } else {
         SessionContext::default()
@@ -570,6 +592,25 @@ async fn process_envelope(
         "permission_request" | "user_prompt_sent" | "question_request"
     );
 
+    let desktop_permission = match &envelope.payload {
+        AcpEvent::PermissionRequest {
+            request_id,
+            tool_call,
+            options,
+            ..
+        } => build_desktop_permission_card(
+            request_id,
+            tool_call,
+            options,
+            &session,
+            config.lang,
+            &config.command_prefix,
+        )
+        .map(|(interactive, tool_desc)| (request_id.clone(), options.clone(), tool_desc, interactive)),
+        _ => None,
+    };
+
+    let mut target_channels: Vec<(i32, Instant)> = Vec::new();
     for ch in &config.enabled_channels {
         // Per-channel event filter
         if let Some(filter_json) = &ch.event_filter_json {
@@ -592,8 +633,39 @@ async fn process_envelope(
             }
         }
 
-        // Send
-        let send_result = manager.send_to_channel(ch.id, &msg).await;
+        target_channels.push((ch.id, now));
+    }
+
+    if let Some((request_id, options, tool_desc, _)) = &desktop_permission {
+        if !target_channels.is_empty() {
+            let channel_ids: HashSet<i32> = target_channels.iter().map(|(id, _)| *id).collect();
+            bridge
+                .lock()
+                .await
+                .record_global_permission(GlobalPendingPermission::new(
+                    envelope.connection_id.clone(),
+                    request_id.clone(),
+                    tool_desc.clone(),
+                    options.clone(),
+                    channel_ids,
+                ));
+        }
+    }
+
+    let mut any_interactive_sent = false;
+    for (ch_id, now) in target_channels {
+        let key = (ch_id, event_type.clone());
+        let (send_result, log_body) = if let Some((_, _, _, interactive)) = &desktop_permission {
+            let res = manager.send_interactive_to_channel(ch_id, interactive).await;
+            if res.is_ok() {
+                any_interactive_sent = true;
+            }
+            (res, interactive.base.to_plain_text())
+        } else {
+            let res = manager.send_to_channel(ch_id, &msg).await;
+            (res, msg.to_plain_text())
+        };
+
         let (status, error_detail) = match &send_result {
             Ok(_) => {
                 // Only update the debounce timestamp on success, and only for
@@ -608,15 +680,155 @@ async fn process_envelope(
 
         let _ = chat_channel_message_log_service::create_log(
             db_conn,
-            ch.id,
+            ch_id,
             "outbound",
             "event_push",
-            &msg.to_plain_text(),
+            &log_body,
             status,
             error_detail,
         )
         .await;
     }
+
+    if let Some((request_id, _, _, _)) = &desktop_permission {
+        if !any_interactive_sent {
+            bridge
+                .lock()
+                .await
+                .remove_global_permission(&envelope.connection_id, request_id);
+        }
+    }
+}
+
+/// Build an interactive approval card for a non-bridged (desktop / web)
+/// permission request. Returns `None` when the request offers neither an
+/// `allow_once` nor a `reject_once` option, so callers fall back to the plain
+/// "review in Codeg" notice.
+fn build_desktop_permission_card(
+    request_id: &str,
+    tool_call: &serde_json::Value,
+    options: &[PermissionOptionInfo],
+    session: &SessionContext,
+    lang: Lang,
+    prefix: &str,
+) -> Option<(InteractiveMessage, String)> {
+    let has_allow_once = PermissionOptionInfo::allow_once_in(options).is_some();
+    let has_reject_once = PermissionOptionInfo::reject_once_in(options).is_some();
+    if !has_allow_once && !has_reject_once {
+        return None;
+    }
+
+    let tool_title = tool_call
+        .get("title")
+        .and_then(|v| v.as_str())
+        .or_else(|| tool_call.get("tool_name").and_then(|v| v.as_str()))
+        .unwrap_or("Unknown tool");
+    let raw_input_str = tool_call
+        .get("rawInput")
+        .or_else(|| tool_call.get("raw_input"))
+        .and_then(|v| match v {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Null => None,
+            other => Some(other.to_string()),
+        });
+    let tool_desc = format_tool_call_detail(tool_title, raw_input_str.as_deref());
+
+    let mut fields = Vec::new();
+    if let Some(title) = session
+        .conversation_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let label = match lang {
+            Lang::ZhCn => "会话",
+            Lang::ZhTw => "會話",
+            _ => "Session",
+        };
+        fields.push((label.to_string(), title.to_string()));
+    }
+    let actor = match (
+        session
+            .assistant_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        session
+            .agent_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(assistant), Some(agent)) if assistant != agent => Some(format!("{assistant} ({agent})")),
+        (Some(assistant), _) => Some(assistant.to_string()),
+        (None, Some(agent)) => Some(agent.to_string()),
+        (None, None) => None,
+    };
+    if let Some(actor) = actor {
+        let label = match lang {
+            Lang::ZhCn => "智能体",
+            Lang::ZhTw => "智能體",
+            _ => "Agent",
+        };
+        fields.push((label.to_string(), actor));
+    }
+    fields.push((
+        i18n::permission_operation_label(lang).to_string(),
+        tool_desc.clone(),
+    ));
+
+    let body = match (has_allow_once, has_reject_once, lang) {
+        (true, true, Lang::ZhCn | Lang::ZhTw) => {
+            format!("{prefix}approve 批准 | {prefix}deny 拒绝")
+        }
+        (true, true, _) => format!("{prefix}approve | {prefix}deny"),
+        (true, false, Lang::ZhCn | Lang::ZhTw) => format!("{prefix}approve 批准"),
+        (true, false, _) => format!("{prefix}approve"),
+        (false, true, Lang::ZhCn | Lang::ZhTw) => format!("{prefix}deny 拒绝"),
+        (false, true, _) => format!("{prefix}deny"),
+        (false, false, _) => unreachable!(),
+    };
+
+    let req_tag = permission_callback_tag(request_id);
+    let mut buttons = Vec::new();
+    if has_allow_once {
+        buttons.push(MessageButton {
+            id: format!("p:1:{req_tag}"),
+            label: match lang {
+                Lang::ZhCn => "允许一次".to_string(),
+                Lang::ZhTw => "允許一次".to_string(),
+                _ => "Allow once".to_string(),
+            },
+            style: ButtonStyle::Primary,
+        });
+    }
+    if has_reject_once {
+        buttons.push(MessageButton {
+            id: format!("p:0:{req_tag}"),
+            label: match lang {
+                Lang::ZhCn => "拒绝".to_string(),
+                Lang::ZhTw => "拒絕".to_string(),
+                _ => "Deny".to_string(),
+            },
+            style: ButtonStyle::Danger,
+        });
+    }
+
+    let interactive = InteractiveMessage {
+        base: RichMessage {
+            title: Some(i18n::permission_request_title(lang).to_string()),
+            body,
+            fields,
+            level: MessageLevel::Warning,
+        },
+        buttons,
+        callback_context: serde_json::json!({
+            "kind": "permission",
+            "group_id": format!("perm:{req_tag}"),
+        }),
+    };
+
+    Some((interactive, tool_desc))
 }
 
 /// Map an ACP event into the chat-channel push tuple. Pattern-match on the
@@ -697,11 +909,13 @@ mod permission_push_tests {
     use std::collections::HashSet;
     use tokio::sync::mpsc;
 
-    /// Channel backend that records the rendered plain text of every message,
-    /// so a test can assert the exact lines pushed (or that none were).
+    /// Channel backend that records the rendered plain text of every message
+    /// as well as any interactive cards, so tests can assert exact messages
+    /// and approval buttons.
     #[derive(Clone, Default)]
     struct Recorder {
         msgs: Arc<Mutex<Vec<String>>>,
+        interactive: Arc<Mutex<Vec<InteractiveMessage>>>,
     }
     struct RecordingBackend {
         rec: Recorder,
@@ -732,6 +946,18 @@ mod permission_push_tests {
             self.rec.msgs.lock().await.push(message.to_plain_text());
             Ok(SentMessageId("1".into()))
         }
+        async fn send_interactive_message(
+            &self,
+            message: &InteractiveMessage,
+        ) -> Result<SentMessageId, ChatChannelError> {
+            self.rec
+                .msgs
+                .lock()
+                .await
+                .push(message.to_rich_fallback().to_plain_text());
+            self.rec.interactive.lock().await.push(message.clone());
+            Ok(SentMessageId("1".into()))
+        }
         async fn test_connection(&self) -> Result<(), ChatChannelError> {
             Ok(())
         }
@@ -754,6 +980,7 @@ mod permission_push_tests {
     fn config_all_on(channel_id: i32) -> EventConfigCache {
         EventConfigCache {
             lang: Lang::En,
+            command_prefix: "/".to_string(),
             global_filter: None,
             // Simulates a cache that has already read the filter cleanly.
             filter_known: true,
@@ -2804,5 +3031,176 @@ mod permission_push_tests {
             .unwrap();
         config.refresh_with_epoch(&db.conn, 3).await;
         assert!(!config.top_level_only);
+    }
+
+    #[tokio::test]
+    async fn desktop_permission_pushes_interactive_card_with_session_and_clears_on_resolve() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/codeg-desktop-perm").await;
+        let conv_id = test_helpers::seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        crate::db::service::conversation_service::update_title(
+            &db.conn,
+            conv_id,
+            "Deploy release".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let mut config = config_all_on(7);
+        config.lang = Lang::ZhCn;
+        let mut last_push = HashMap::new();
+        let mut directory = ConnectionDirectory::default();
+
+        directory
+            .observe(
+                &EventEnvelope {
+                    seq: 1,
+                    connection_id: "desktop-conn".into(),
+                    payload: AcpEvent::ConversationLinked {
+                        conversation_id: conv_id,
+                        folder_id,
+                        parent_conversation_id: None,
+                        parent_tool_use_id: None,
+                    },
+                },
+                &bridge,
+            )
+            .await;
+
+        let req_envelope = EventEnvelope {
+            seq: 2,
+            connection_id: "desktop-conn".into(),
+            payload: AcpEvent::PermissionRequest {
+                request_id: "req-desktop-42".into(),
+                tool_call: serde_json::json!({
+                    "title": "Bash",
+                    "rawInput": { "command": "cp a b" }
+                }),
+                options: vec![
+                    PermissionOptionInfo {
+                        option_id: "allow-once".into(),
+                        name: "Allow once".into(),
+                        kind: "allow_once".into(),
+                        meta: None,
+                    },
+                    PermissionOptionInfo {
+                        option_id: "allow-always".into(),
+                        name: "Always allow".into(),
+                        kind: "allow_always".into(),
+                        meta: None,
+                    },
+                    PermissionOptionInfo {
+                        option_id: "reject-once".into(),
+                        name: "Reject".into(),
+                        kind: "reject_once".into(),
+                        meta: None,
+                    },
+                ],
+                queued: 0,
+            },
+        };
+
+        process_envelope(
+            &req_envelope,
+            &bridge,
+            &chat,
+            &db.conn,
+            &config,
+            &mut last_push,
+            &test_client(),
+            &directory,
+        )
+        .await;
+
+        let cards = rec.interactive.lock().await.clone();
+        assert_eq!(cards.len(), 1, "desktop permission must push interactive card");
+        let card = &cards[0];
+        assert_eq!(card.base.title.as_deref(), Some("权限请求"));
+        assert!(card.base.body.contains("/approve 批准 | /deny 拒绝"));
+        assert!(card
+            .base
+            .fields
+            .iter()
+            .any(|(k, v)| k == "会话" && v == "Deploy release"));
+        assert!(card
+            .base
+            .fields
+            .iter()
+            .any(|(k, v)| k == "智能体" && v == "Claude Code"));
+        assert!(card
+            .base
+            .fields
+            .iter()
+            .any(|(k, v)| k == "请求操作" && v.contains("Bash: cp a b")));
+
+        let button_ids: Vec<&str> = card.buttons.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(button_ids, vec!["p:1:req-desktop-42", "p:0:req-desktop-42"]);
+
+        // Resolving the permission (e.g. from desktop UI) removes the pending entry.
+        directory
+            .observe(
+                &EventEnvelope {
+                    seq: 3,
+                    connection_id: "desktop-conn".into(),
+                    payload: AcpEvent::PermissionResolved {
+                        request_id: "req-desktop-42".into(),
+                        option_id: Some("allow-once".into()),
+                        origin: None,
+                    },
+                },
+                &bridge,
+            )
+            .await;
+
+        assert!(
+            bridge
+                .lock()
+                .await
+                .take_global_permission(7, Some("req-desktop-42"))
+                .is_none(),
+            "PermissionResolved must clear the pending desktop permission"
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnect_clears_pending_desktop_permissions() {
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let mut channels = HashSet::new();
+        channels.insert(7);
+        bridge
+            .lock()
+            .await
+            .record_global_permission(GlobalPendingPermission::new(
+                "desktop-conn".into(),
+                "req-99".into(),
+                "Bash: ls".into(),
+                vec![],
+                channels,
+            ));
+
+        let mut directory = ConnectionDirectory::default();
+        directory
+            .observe(
+                &EventEnvelope {
+                    seq: 1,
+                    connection_id: "desktop-conn".into(),
+                    payload: AcpEvent::StatusChanged {
+                        status: ConnectionStatus::Disconnected,
+                    },
+                },
+                &bridge,
+            )
+            .await;
+
+        assert!(
+            bridge
+                .lock()
+                .await
+                .take_global_permission(7, None)
+                .is_none(),
+            "Disconnected must clear pending desktop permissions for that connection"
+        );
     }
 }
