@@ -125,7 +125,7 @@ pub async fn handle_folder_picker(
     lang: Lang,
     prefix: &str,
 ) -> SessionCommandMessage {
-    let folders = match folder_service::list_folders(db).await {
+    let folders = match folder_service::list_open_folder_details(db).await {
         Ok(f) => f,
         Err(e) => {
             return RichMessage::error(format!("{}{e}", i18n::failed_to_list_folders_label(lang)))
@@ -176,7 +176,7 @@ async fn list_folders(
     lang: Lang,
     prefix: &str,
 ) -> RichMessage {
-    let folders = match folder_service::list_folders(db).await {
+    let folders = match folder_service::list_open_folder_details(db).await {
         Ok(f) => f,
         Err(e) => {
             return RichMessage::error(format!("{}{e}", i18n::failed_to_list_folders_label(lang)));
@@ -220,7 +220,7 @@ async fn select_folder_by_index(
         return RichMessage::info(i18n::index_starts_from_one(lang));
     }
 
-    let folders = match folder_service::list_folders(db).await {
+    let folders = match folder_service::list_open_folder_details(db).await {
         Ok(f) => f,
         Err(e) => {
             return RichMessage::error(format!("{}{e}", i18n::failed_to_list_folders_label(lang)));
@@ -3268,10 +3268,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_folder_index_selection_does_not_broadcast_closed_folder() {
+    async fn folder_picker_and_list_only_include_open_sidebar_folders() {
         use crate::web::event_bridge::WebEventBroadcaster;
 
         let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let closed = folder_service::add_folder(&db.conn, "/tmp/codeg-chat-channel-closed")
+            .await
+            .expect("seed closed folder");
+        folder_service::set_folder_open(&db.conn, closed.id, false)
+            .await
+            .expect("close folder");
+        let open_first = folder_service::add_folder(&db.conn, "/tmp/codeg-chat-channel-open-1")
+            .await
+            .expect("seed first open folder");
+        let open_second = folder_service::add_folder(&db.conn, "/tmp/codeg-chat-channel-open-2")
+            .await
+            .expect("seed second open folder");
+
+        let picker = handle_folder_picker(&db.conn, channel_id, "sender-1", Lang::En, "/").await;
+        let SessionCommandMessage::Interactive(picker) = picker else {
+            panic!("folder picker should return interactive message");
+        };
+        assert_eq!(picker.buttons.len(), 2);
+        assert_eq!(picker.buttons[0].id, format!("cfg:folder:{}", open_first.id));
+        assert_eq!(picker.buttons[1].id, format!("cfg:folder:{}", open_second.id));
+        assert!(!picker.base.body.contains("codeg-chat-channel-closed"));
+
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let list_reply = handle_folder(&db.conn, &emitter, "", channel_id, "sender-1", Lang::En, "/")
+            .await;
+        assert!(list_reply.body.contains("codeg-chat-channel-open-1"));
+        assert!(list_reply.body.contains("codeg-chat-channel-open-2"));
+        assert!(!list_reply.body.contains("codeg-chat-channel-closed"));
+
+        let select_reply =
+            handle_folder(&db.conn, &emitter, "1", channel_id, "sender-1", Lang::En, "/").await;
+        assert_eq!(select_reply.level, MessageLevel::Info);
+        assert!(select_reply.body.contains("codeg-chat-channel-open-1"));
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("sender context");
+        assert_eq!(ctx.current_folder_id, Some(open_first.id));
+        assert!(
+            rx.try_recv().is_err(),
+            "selecting an already-open folder by index should not broadcast folder upsert"
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_folder_index_selection_ignores_closed_folders() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
         let added = folder_service::add_folder(&db.conn, "/tmp/codeg-chat-channel-closed")
             .await
             .expect("seed folder");
@@ -3283,11 +3336,17 @@ mod tests {
         let mut rx = broadcaster.subscribe();
         let emitter = EventEmitter::test_web_only(broadcaster);
 
-        let reply = handle_folder(&db.conn, &emitter, "1", 1, "sender-1", Lang::En, "/").await;
+        let reply =
+            handle_folder(&db.conn, &emitter, "1", channel_id, "sender-1", Lang::En, "/").await;
         assert_eq!(reply.level, MessageLevel::Info);
+        assert_eq!(reply.body, i18n::folder_index_out_of_range(Lang::En, "/"));
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("sender context");
+        assert_eq!(ctx.current_folder_id, None);
         assert!(
             rx.try_recv().is_err(),
-            "selecting an existing closed folder by index must not reopen or broadcast it"
+            "selecting when only closed folders exist must not reopen or broadcast"
         );
     }
 }
