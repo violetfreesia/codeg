@@ -106,8 +106,12 @@ function RelayDeviceRow({
   const [removing, setRemoving] = useState(false)
   const [busy, setBusy] = useState(false)
 
+  // The SpaceRing relay is hidden: a device in through it reads as simply
+  // online, never "via SpaceRing".
   const via = device.viaRelayId
-    ? status?.links.find((link) => link.id === device.viaRelayId)
+    ? status?.links.find(
+        (link) => link.id === device.viaRelayId && link.kind === "own"
+      )
     : undefined
   const note = deviceQuotaNote(device, status, lt)
 

@@ -1,35 +1,21 @@
 "use client"
 
 /**
- * The status bar's one entry at its leading edge: the SRN (SpaceRing
- * account), and with it the app's quick actions, in a single menu.
+ * The status bar's one entry at its leading edge: the app's quick actions
+ * in a single menu. The SRN (SpaceRing account) status and its sign-in row
+ * are deliberately not shown here — the trigger is the quick actions'
+ * alone, in every state. The account itself still exists where it is
+ * managed: the phone UI's card ({@link SrnAccountCard}, below) and
+ * Settings.
  *
- * The trigger is the account: a ring when nobody is signed in, the avatar and
- * the name in one capsule when someone is.
- *
- * The menu, top to bottom, on one grid (`status-bar-menu-rows.tsx`):
- *  - the account's head — the avatar, or SpaceRing's ring in its place, the
- *    name ("SRN" when nobody is signed in) and one line under it — and,
- *    only in a state with a problem, one compact note. Signed in, the head
- *    is itself the way to SRN's console, so the account needs no row of its
- *    own up there;
- *  - the rows: the quick actions (`quick-actions-menu.tsx`) — the workbench
- *    routes, then the launch group (open a project, the remote and local
- *    workspaces, the browser tab and the pet);
- *  - at the foot, the one account action that moves the state forward, or
- *    none. Whatever else a state can do is a small link in its note, and
- *    only where that is the way out: opening the menu re-reads the state,
- *    which is "try again" for most problems.
+ * The account parts below (`useAccountParts` and friends) serve that card:
+ * its head — the avatar, or SpaceRing's ring in its place, the name ("SRN"
+ * when nobody is signed in) and one line under it — and, at the foot, the
+ * one account action that moves the state forward, or none.
  *
  * Desktop: the account is this computer's, in every window — a remote
  * workspace window included (see `lib/srn-account/source.ts`). Codeg Web:
  * this browser's session on the server it is talking to.
- *
- * Desktop sign-in happens in the system browser. When it comes back, the
- * backend brings the main window forward; that window opens this menu by
- * itself, so the outcome — signed in, or why not — is seen without a click.
- * On the Web this tab goes to SpaceRing and comes back to the workspace with
- * the outcome in its address, and the menu opens with it the same way.
  */
 
 import { useId, useState, type ReactNode } from "react"
@@ -63,8 +49,6 @@ import {
   MENU_SMALL_TEXT,
   MenuRow,
 } from "@/components/layout/status-bar-menu-rows"
-import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
-import { useSrnSignOutConfirm } from "@/components/remote-access/srn-sign-out-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import {
   DropdownMenu,
@@ -77,7 +61,6 @@ import {
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { isRemoteDesktopWindow } from "@/lib/platform"
-import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import {
   srnProblemCode,
   srnProblemOf,
@@ -576,7 +559,7 @@ function CopyLinkLink({ url, disabled }: { url: string; disabled: boolean }) {
   )
 }
 
-/** The account's parts of the menu, laid out by {@link StatusBarSrn}. */
+/** The account's parts of the menu, laid out by {@link SrnAccountCard}. */
 interface AccountParts {
   /** The head, and the notes under it. */
   head: ReactNode
@@ -983,16 +966,13 @@ function triggerLabelOf(
   }
 }
 
-export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
-  // Through a relay the account is out of reach (the Host refuses its
-  // commands to relayed callers): the same capsule opens the quick actions
-  // alone.
-  const [relayed] = useState(isReachedThroughRelay)
-  return relayed ? (
-    <QuickActionsCapsule />
-  ) : (
-    <AccountCapsule compact={compact} />
-  )
+/**
+ * The status bar's leading entry: the quick actions alone. No SRN status,
+ * no sign-in row, and the account is not even read for this corner — the
+ * glyph is the ring at rest, the menu is the quick actions.
+ */
+export function StatusBarSrn() {
+  return <QuickActionsCapsule />
 }
 
 function QuickActionsCapsule() {
@@ -1029,162 +1009,6 @@ function QuickActionsCapsule() {
         </DropdownMenuContent>
       </DropdownMenu>
       <QuickActionsDialogs actions={quick} />
-    </>
-  )
-}
-
-function AccountCapsule({ compact }: { compact: boolean }) {
-  const tTrigger = useTranslations("SrnAccount.trigger")
-  const tQuick = useTranslations("Folder.statusBar.quickActions")
-  const [open, setOpen] = useState(false)
-  const account = useSrnAccount({
-    onBrowserOutcome: () => {
-      if (getCurrentWindowLabel() === MAIN_WINDOW_LABEL) setOpen(true)
-    },
-  })
-  const quick = useQuickActions()
-  const { state } = account
-  const remoteWindow = isRemoteDesktopWindow()
-  const descriptionId = useId()
-
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next)
-    if (next) {
-      account.clearFailure()
-      account.refresh()
-    } else {
-      // A Web sign-in's result is said once.
-      account.dismissResult()
-    }
-  }
-  // The desktop's account is the one SpaceRing's relay uses: signing it out
-  // cuts the devices connected through it, so that is asked first (with the
-  // menu out of the dialog's way, and back once confirmed to show how it
-  // went). Codeg Web's is the browser's own sign-in.
-  const signOutConfirm = useSrnSignOutConfirm()
-  const signOut =
-    account.kind === "web"
-      ? account.signOut
-      : () =>
-          signOutConfirm.request(
-            () => {
-              setOpen(true)
-              account.signOut()
-            },
-            () => setOpen(false)
-          )
-  const parts = useAccountParts(
-    { ...account, signOut },
-    () => handleOpenChange(false),
-    remoteWindow
-  )
-
-  const label = triggerLabelOf(state, tTrigger)
-  const signedIn = state.status === "signedIn" ? state.account : null
-  const look = ringLook(state)
-  // Signed in, the avatar and the name share one capsule, drawn as the
-  // command capsule at the bar's other end is: no fill at rest, a
-  // translucent one on hover and while open (`bg-muted` would vanish on the
-  // bar's own muted surface). On phones, and for the ring, the same
-  // capsule shrinks to a circle around the glyph.
-  const withName = signedIn !== null && !compact
-
-  return (
-    <>
-      <DropdownMenu open={open} onOpenChange={handleOpenChange}>
-        <DropdownMenuTrigger asChild>
-          {/* Named by the account, as it reads now; described as the quick
-              actions too, which the same menu holds. */}
-          <button
-            type="button"
-            aria-label={label}
-            aria-describedby={descriptionId}
-            title={label}
-            data-srn-status={state.status}
-            className={cn(
-              "flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
-            )}
-          >
-            {/* The glyph's box stays 1.5rem square and first in the capsule:
-                it is what holds the bar's leading rail (see
-                `status-bar.tsx`), and it centres a 0.875rem glyph in the
-                capsule's round end. */}
-            <span
-              data-srn-box=""
-              className="relative flex size-6 shrink-0 items-center justify-center"
-            >
-              {signedIn ? (
-                <SrnAvatar
-                  account={signedIn}
-                  fetch={account.avatar}
-                  className="size-3.5 text-[0.5rem] ring-1 ring-foreground/10"
-                />
-              ) : (
-                <SrnRingIcon
-                  className={cn("size-3.5", look.dim && "opacity-70")}
-                />
-              )}
-              {look.mark && (
-                <span
-                  aria-hidden="true"
-                  data-srn-mark={look.mark}
-                  className={cn(
-                    "absolute end-0.5 top-0.5 size-1.5 rounded-full",
-                    look.mark === "waiting"
-                      ? "bg-primary motion-safe:animate-pulse"
-                      : "bg-red-500"
-                  )}
-                />
-              )}
-            </span>
-            {/* Phones: the avatar alone — the bar has no width for a name.
-                A short bar drops it too; the trailing padding rides on the
-                name, so the capsule turns back into a circle with it. */}
-            {withName && (
-              <span
-                className={cn(
-                  "max-w-40 truncate pe-2 text-xs leading-4",
-                  STATUS_BAR_LABEL
-                )}
-              >
-                {displayNameOf(signedIn)}
-              </span>
-            )}
-          </button>
-        </DropdownMenuTrigger>
-        {/* `side="top"`: the trigger sits on the window's bottom edge, so
-            the menu grows upward, and scrolls where the window is short. A
-            fixed width, not the trigger's, so the head, its notes and the
-            rows keep one measure: 19rem, the same on a 320px phone as on a
-            desktop, and the longest rows' translations are worded to fit it
-            (the remote workspaces' submenu row the longest). Never wider
-            than the window, less a margin. */}
-        <DropdownMenuContent
-          side="top"
-          align="start"
-          className={cn(
-            "w-76 max-w-[calc(100vw-1rem)]",
-            MENU_FADES_UNDER_SUBMENU
-          )}
-        >
-          {/* A group named after the account: a screen reader says whose
-              notes and links these are on the way into them. */}
-          <DropdownMenuGroup aria-label={label}>{parts.head}</DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <QuickActionsItems actions={quick} />
-          {parts.footRow && (
-            <>
-              <DropdownMenuSeparator />
-              {parts.footRow}
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <span id={descriptionId} hidden>
-        {tQuick("title")}
-      </span>
-      <QuickActionsDialogs actions={quick} />
-      {signOutConfirm.dialog}
     </>
   )
 }

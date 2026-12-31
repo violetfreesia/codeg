@@ -1,7 +1,8 @@
 /**
- * The SRN entry in Codeg Web: this browser's session on the server, through
- * `/api/account/srn*` (`w2-api.md`), and the result of a sign-in brought back
- * in the address.
+ * The SRN account in Codeg Web, as its card shows it (the status bar's
+ * entry no longer carries the account): this browser's session on the
+ * server, through `/api/account/srn*` (`w2-api.md`), and the result of a
+ * sign-in brought back in the address.
  */
 import { StrictMode } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
@@ -83,7 +84,7 @@ vi.mock("@/components/layout/quick-actions-menu", () => ({
   QuickActionsDialogs: () => null,
 }))
 
-import { StatusBarSrn } from "./status-bar-srn"
+import { SrnAccountCard } from "./status-bar-srn"
 import { __resetSrnAvatarCacheForTests } from "@/lib/srn-account/use-srn-avatar"
 import { __resetSrnWebSourceForTests } from "@/lib/srn-account/web-source"
 import {
@@ -146,7 +147,7 @@ function header(init: RequestInit, name: string) {
 function mount(strict = false) {
   const tree = (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <StatusBarSrn />
+      <SrnAccountCard />
     </NextIntlClientProvider>
   )
   return render(strict ? <StrictMode>{tree}</StrictMode> : tree)

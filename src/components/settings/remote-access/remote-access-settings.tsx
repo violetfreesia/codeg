@@ -1,10 +1,11 @@
 "use client"
 
 // Settings → Remote access: using this computer's Codeg from a phone or
-// another computer. A status card, then the connection methods — SpaceRing's
-// hosted relay, self-hosted relays and direct access, each on its own switch
-// and usable together — then the devices that can reach it, and the
-// advanced settings (the proxy to relays, this computer's identity).
+// another computer. A status card, then the connection methods —
+// self-hosted relays and direct access, each on its own switch and usable
+// together — then the devices that can reach it, and the advanced settings
+// (the proxy to relays, this computer's identity). The SpaceRing (SR) relay
+// is hidden here: only relays on the user's own server are offered.
 //
 // Where the page is shown:
 // - the desktop app's own windows: everything, editable;
@@ -15,12 +16,11 @@
 // - anywhere else (a remote workspace window): the same note, as the remote
 //   access shown would not be this computer's.
 
-import { useEffect, useState, useSyncExternalStore } from "react"
+import { useState, useSyncExternalStore } from "react"
 import { Laptop } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
-import { useChooseSrnRegionRequests } from "@/components/remote-access/helpers"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import {
@@ -40,12 +40,9 @@ import {
   AddOwnRelayRow,
   AdvancedSection,
   OwnRelayRow,
-  SrnRelayRow,
 } from "./relay-access-card"
-import { onlineRelayLinks, ownLinksOf, srnLinkOf } from "./relay-text"
-import { measureRegionsQuietly, SrnRegionDialog } from "./srn-region"
+import { onlineRelayLinks, ownLinksOf } from "./relay-text"
 import { useDirectAccess, type DirectAccessMode } from "./use-direct-access"
-import { useSrnSwitch } from "./use-srn-switch"
 
 export type RemoteAccessPageMode = DirectAccessMode | "embedded" | "elsewhere"
 
@@ -98,38 +95,26 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const direct = useDirectAccess(mode)
   const directToggle = useDirectToggle(direct)
   const { status: relayStatus, refresh: refreshRelay } = useRelayStatus()
-  const srn = useSrnSwitch(relayStatus, refreshRelay)
-  // "Turn on with SpaceRing" in the status bar, with no region chosen yet,
-  // comes here for the region (the dialog turns SpaceRing on).
-  const { setChoosingRegion } = srn
-  useChooseSrnRegionRequests(() => setChoosingRegion(true))
   const { devices, refresh: refreshDevices } = useRelayDevices()
   const directClients = useDirectAccessClients()
   const { devices: directDevices, refresh: refreshDirectDevices } =
     useDirectDevices()
   const [connectOpen, setConnectOpen] = useState(false)
   const [rotateOpen, setRotateOpen] = useState(false)
-  const [srnOpen, setSrnOpen] = useState(false)
 
   const served = mode === "served"
   // Served, the page itself came in through direct access: it is on even
   // when its status could not be read.
   const directOn = served || Boolean(direct.status)
-  const relayOnline = onlineRelayLinks(relayStatus).length > 0
+  const relayOnline = onlineRelayLinks(relayStatus).some(
+    (link) => link.kind === "own"
+  )
   const own = ownLinksOf(relayStatus)
   const maxOwn = relayStatus?.maxOwnRelays ?? 5
-  const srnOn = srnLinkOf(relayStatus)?.enabled ?? false
-  const anyOn = directOn || srnOn || own.some((link) => link.enabled)
-
-  // With SpaceRing on, the region picker's latencies are measured as the
-  // page opens, in the background, so they are there when it is opened — and
-  // again when relays are reached the other way (through the proxy or not).
-  const useProxy = relayStatus?.useProxy
-  useEffect(() => {
-    if (srnOn) void measureRegionsQuietly()
-  }, [srnOn, useProxy])
+  const anyOn = directOn || own.some((link) => link.enabled)
   const devicesInUse =
-    (relayStatus?.onlineDevices ?? 0) + (directOn ? (directClients ?? 0) : 0)
+    (own.some((link) => link.enabled) ? (relayStatus?.onlineDevices ?? 0) : 0) +
+    (directOn ? (directClients ?? 0) : 0)
   const devicesAdded = (devices?.length ?? 0) + (directDevices?.length ?? 0)
   // Nothing is said until both halves are known: the card would otherwise
   // flash "not turned on" while they load.
@@ -151,10 +136,8 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
           relayStatus={relayStatus}
           devicesInUse={devicesInUse}
           devicesAdded={devicesAdded}
-          srn={srn}
           onAdd={() => setConnectOpen(true)}
           onUseDirect={() => directToggle.toggle(true)}
-          onChooseRegion={() => setSrnOpen(true)}
         />
       ) : null}
 
@@ -162,13 +145,6 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
         title={t("methods.title")}
         description={t("methods.description")}
       >
-        <SrnRelayRow
-          status={relayStatus}
-          refresh={refreshRelay}
-          srn={srn}
-          open={srnOpen}
-          onOpenChange={setSrnOpen}
-        />
         {own.map((link) => (
           <OwnRelayRow key={link.id} link={link} refresh={refreshRelay} />
         ))}
@@ -214,14 +190,6 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
         onConfirm={() => void direct.regenerateToken()}
       />
       {directToggle.dialog}
-      {srn.tokenDialog}
-      {srn.choosingRegion && relayStatus ? (
-        <SrnRegionDialog
-          status={relayStatus}
-          onOpenChange={srn.setChoosingRegion}
-          onDone={() => void refreshRelay()}
-        />
-      ) : null}
     </>
   )
 }

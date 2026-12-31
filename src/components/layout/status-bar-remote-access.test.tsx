@@ -275,9 +275,9 @@ describe("StatusBarRemoteAccess", () => {
     ).toBeInTheDocument()
     expect(screen.getByText("You're using it right now")).toBeInTheDocument()
     expect(screen.queryByRole("switch", { name: "Direct access" })).toBeNull()
-    expect(
-      screen.getByRole("switch", { name: "SpaceRing relay" })
-    ).toBeInTheDocument()
+    // The SpaceRing relay is hidden: no row, no switch, no mention.
+    expect(screen.queryByRole("switch", { name: "SpaceRing relay" })).toBeNull()
+    expect(screen.queryByText(/SpaceRing/)).toBeNull()
     expect(api.getWebServerStatus).not.toHaveBeenCalled()
   })
 
@@ -291,9 +291,12 @@ describe("StatusBarRemoteAccess", () => {
     )
     expect(trigger()).toHaveAttribute("data-tone", "idle")
     await openPopover()
+    // Off: the way in is Settings (add a relay on one's own server there),
+    // not a SpaceRing turn-on.
     expect(
-      screen.getByRole("button", { name: /Turn on with SpaceRing relay/ })
+      screen.getByRole("button", { name: "Remote access settings" })
     ).toBeInTheDocument()
+    expect(screen.queryByText(/SpaceRing|Sign in/)).toBeNull()
     expect(screen.queryByText("In use")).toBeNull()
 
     api.getWebServerStatus.mockResolvedValue(info())
@@ -308,75 +311,10 @@ describe("StatusBarRemoteAccess", () => {
     expect(screen.getByText("192.168.1.5:3080")).toBeInTheDocument()
   })
 
-  it("turns SpaceRing on from the off state", async () => {
-    mount()
-    await waitFor(() => expect(relayApi.getRelayStatus).toHaveBeenCalled())
-    await openPopover()
-    fireEvent.click(
-      screen.getByRole("button", { name: /Turn on with SpaceRing relay/ })
-    )
-    await waitFor(() =>
-      expect(relayApi.setRelaySrnEnabled).toHaveBeenCalledWith(true)
-    )
-  })
-
-  /** The region is asked for by Settings the first time. */
-  it("leaves the first region to Settings", async () => {
-    relayApi.getRelayStatus.mockResolvedValue(
-      relayStatus({ srnRegion: srnRegionStatus() })
-    )
-    mount()
-    await waitFor(() => expect(relayApi.getRelayStatus).toHaveBeenCalled())
-    await openPopover()
-    fireEvent.click(
-      screen.getByRole("button", { name: /Turn on with SpaceRing relay/ })
-    )
-    expect(api.openSettingsWindow).toHaveBeenCalledWith("remote-access")
-    // Settings opens with the region dialog up.
-    expect(localStorage.getItem("codeg:relay-choose-srn-region")).not.toBeNull()
-    expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
-  })
-
-  /** A failed turn-on is said as one: not the link's "retrying". */
-  it("says a failed turn-on of SpaceRing as a failure", async () => {
-    relayApi.setRelaySrnEnabled.mockRejectedValue({
-      code: "network_error",
-      message: "unreachable",
-      detail: "unreachable",
-    })
-    mount()
-    await waitFor(() => expect(relayApi.getRelayStatus).toHaveBeenCalled())
-    await openPopover()
-    fireEvent.click(
-      screen.getByRole("button", { name: /Turn on with SpaceRing relay/ })
-    )
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith(
-        enMessages.RemoteAccessSettings.relay.enableError.unreachable
-      )
-    )
-    expect(toast.error).not.toHaveBeenCalledWith(
-      expect.stringContaining("retrying")
-    )
-  })
-
-  it("signs in to SpaceRing in place when signed out", async () => {
-    relayApi.getRelayStatus.mockResolvedValue(
-      relayStatus({
-        srn: { signedIn: false, needsScope: false, displayName: null },
-      })
-    )
-    mount()
-    await waitFor(() => expect(relayApi.getRelayStatus).toHaveBeenCalled())
-    await openPopover()
-    // Signed out and off: the row offers a sign-in instead of its switch.
-    expect(screen.queryByRole("switch", { name: "SpaceRing relay" })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
-    expect(instance.startInstanceSignIn).toHaveBeenCalledTimes(1)
-    expect(api.openSettingsWindow).not.toHaveBeenCalled()
-  })
-
-  it("turns amber and offers a sign-in when SpaceRing is signed out", async () => {
+  /** The SpaceRing relay is hidden in this panel: signed out and switched
+   *  on, it neither warns nor offers a sign-in; online alone, remote access
+   *  still reads as off. Only self-hosted relays count. */
+  it("hides the SpaceRing relay, whatever state it is in", async () => {
     api.getWebServerStatus.mockResolvedValue(info())
     relayApi.getRelayStatus.mockResolvedValue(
       relayStatus({
@@ -390,34 +328,19 @@ describe("StatusBarRemoteAccess", () => {
         ],
       })
     )
-    instance.startInstanceSignIn.mockRejectedValue({
-      code: "network",
-      message: "offline",
-    })
     mount()
     await waitFor(() =>
-      expect(trigger()).toHaveAttribute("data-tone", "warning")
+      expect(trigger()).toHaveAttribute("data-tone", "online")
     )
-    expect(screen.getByTestId("remote-access-problem-dot")).toBeInTheDocument()
-    expect(trigger().getAttribute("title")).toContain("needs attention")
+    expect(screen.queryByTestId("remote-access-problem-dot")).toBeNull()
     await openPopover()
     expect(
       screen.getByText("Reachable only through direct access")
     ).toBeInTheDocument()
-    expect(
-      screen.getByText("SpaceRing relay needs attention")
-    ).toBeInTheDocument()
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "You're signed out of SpaceRing"
-    )
-    // Switched on, it can still be switched off from here.
-    expect(
-      screen.getByRole("switch", { name: "SpaceRing relay" })
-    ).toBeChecked()
-
-    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }))
-    expect(instance.startInstanceSignIn).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(screen.queryByText(/SpaceRing|Sign in/)).toBeNull()
+    expect(screen.queryByRole("switch", { name: "SpaceRing relay" })).toBeNull()
+    expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
+    expect(instance.startInstanceSignIn).not.toHaveBeenCalled()
   })
 
   it("says what is in use and lists the devices", async () => {
@@ -431,7 +354,7 @@ describe("StatusBarRemoteAccess", () => {
     )
     relayApi.getDirectAccessClients.mockResolvedValue({ online: 1 })
     relayApi.listRelayDevices.mockResolvedValue([
-      device(),
+      device({ viaRelayId: "own-1" }),
       device({ id: 2, name: "Old laptop", online: false }),
     ])
     relayApi.listDirectDevices.mockResolvedValue([
@@ -442,18 +365,17 @@ describe("StatusBarRemoteAccess", () => {
     await waitFor(() => expect(deviceCount()).toHaveTextContent("2"))
     await openPopover()
     expect(screen.getByText("Reachable from any network")).toBeInTheDocument()
-    expect(
-      screen.getByText("SpaceRing (Korea) · home-relay · Direct access")
-    ).toBeInTheDocument()
+    expect(screen.getByText("home-relay · Direct access")).toBeInTheDocument()
     expect(await screen.findByText("iPhone · Safari")).toBeInTheDocument()
-    expect(screen.getByText("via SpaceRing · now")).toBeInTheDocument()
+    expect(screen.getByText("via home-relay · now")).toBeInTheDocument()
+    expect(screen.queryByText(/SpaceRing/)).toBeNull()
     expect(await screen.findByText("MacBook Air · Safari")).toBeInTheDocument()
     expect(
       screen.getByText("Direct access · 5 minutes ago")
     ).toBeInTheDocument()
     expect(screen.queryByText("Old laptop")).toBeNull()
     expect(screen.queryByText("Gone")).toBeNull()
-    expect(screen.getByText("Online · Korea")).toBeInTheDocument()
+    expect(screen.getByText("Online")).toBeInTheDocument()
 
     await emit("web-service://clients-changed", { online: 0 })
     await waitFor(() => expect(deviceCount()).toHaveTextContent("1"))
@@ -470,7 +392,7 @@ describe("StatusBarRemoteAccess", () => {
     expect(screen.getByText("In use")).toBeInTheDocument()
   })
 
-  it("switches SpaceRing and each self-hosted relay on its own", async () => {
+  it("switches each self-hosted relay on its own, with no SpaceRing row", async () => {
     relayApi.getRelayStatus.mockResolvedValue(
       relayStatus({ enabled: true, links: [link(), ownLink()] })
     )
@@ -479,10 +401,8 @@ describe("StatusBarRemoteAccess", () => {
     await waitFor(() => expect(relayApi.getRelayStatus).toHaveBeenCalled())
     await openPopover()
 
-    fireEvent.click(screen.getByRole("switch", { name: "SpaceRing relay" }))
-    await waitFor(() =>
-      expect(relayApi.setRelaySrnEnabled).toHaveBeenCalledWith(false)
-    )
+    expect(screen.queryByRole("switch", { name: "SpaceRing relay" })).toBeNull()
+    expect(screen.queryByText(/SpaceRing/)).toBeNull()
 
     fireEvent.click(screen.getByRole("switch", { name: "home-relay" }))
     await waitFor(() =>
@@ -647,7 +567,7 @@ describe("StatusBarRemoteAccess", () => {
     relayApi.getRelayStatus.mockResolvedValue(
       relayStatus({
         enabled: true,
-        links: [link({ state: "connecting" })],
+        links: [ownLink({ state: "connecting" })],
       })
     )
     mount()
