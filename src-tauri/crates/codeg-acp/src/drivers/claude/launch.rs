@@ -31,7 +31,9 @@ use crate::acp::scratch_dir::{probe_pid, PidState};
 use crate::agents::resolver::{is_credential_var, CLAUDE_ROUTED_VARS};
 use crate::driver::process::LaunchSpec;
 use crate::driver::McpServer;
-use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
+use crate::drivers::{
+    CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER, CODEG_MCP_TOOL_TIMEOUT_MS,
+};
 use crate::usage_limits::model::UsageSource;
 use crate::usage_limits::ownership::{self, DiskFacts, EffectiveEnv, Ownership};
 use crate::usage_limits::sources::{self, claude::ClaudeLocation};
@@ -102,6 +104,11 @@ pub const THINKING_DISPLAY_VAR: &str = "CLAUDE_CODE_THINKING_DISPLAY";
 
 /// The thinking budget, a variable the CLI reads itself.
 const THINKING_TOKENS_VAR: &str = "MAX_THINKING_TOKENS";
+
+/// Claude Code's per-MCP-tool timeout (ms). Defaulted to 30 minutes when not
+/// set or explicitly removed by the user so interactive `ask_user_question`
+/// calls don't time out while the user is reading the card.
+pub const MCP_TOOL_TIMEOUT_VAR: &str = "MCP_TOOL_TIMEOUT";
 
 /// Variables every launch removes from the inherited environment (§3.3), and
 /// the ones Codeg acts on itself, which mean nothing to the CLI.
@@ -981,6 +988,18 @@ pub fn launch_env(
         _ => env.push((ENTRYPOINT_VAR.to_string(), CODEG_ENTRYPOINT.to_string())),
     }
 
+    if !launch.env_set.contains_key(MCP_TOOL_TIMEOUT_VAR)
+        && !launch
+            .env_remove
+            .iter()
+            .any(|name| name == MCP_TOOL_TIMEOUT_VAR)
+    {
+        env.push((
+            MCP_TOOL_TIMEOUT_VAR.to_string(),
+            CODEG_MCP_TOOL_TIMEOUT_MS.to_string(),
+        ));
+    }
+
     for (name, value) in PROTOCOL_ENV {
         env.push(((*name).to_string(), (*value).to_string()));
     }
@@ -1218,6 +1237,7 @@ mod tests {
             ("CLAUDE_CODE_THINKING_DISPLAY", ""),
             ("CODEG_LAUNCH_CLAUDE_MODEL_PICKER", ""),
             ("CLAUDE_CODE_ENTRYPOINT", "codeg"),
+            ("MCP_TOOL_TIMEOUT", "1800000"),
             ("CLAUDE_CODE_ARTIFACT", "0"),
             ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
             ("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1"),
@@ -1889,6 +1909,20 @@ mod tests {
         // An inherited value the instance removes doesn't count.
         let removed = launch_env(&resolved(&[], &[ENTRYPOINT_VAR]), Some("acme-ide"));
         assert_eq!(entrypoint(&removed), ["", "codeg"]);
+
+        // MCP_TOOL_TIMEOUT defaults to 30m unless the user sets or removes it.
+        let timeout_of = |env: &[(String, String)]| {
+            env.iter()
+                .filter(|(name, _)| name == MCP_TOOL_TIMEOUT_VAR)
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        };
+        let default_env = launch_env(&resolved(&[], &[]), None);
+        assert_eq!(timeout_of(&default_env), [CODEG_MCP_TOOL_TIMEOUT_MS.to_string()]);
+        let custom_env = launch_env(&resolved(&[(MCP_TOOL_TIMEOUT_VAR, "600000")], &[]), None);
+        assert_eq!(timeout_of(&custom_env), ["600000"]);
+        let cleared_env = launch_env(&resolved(&[], &[MCP_TOOL_TIMEOUT_VAR]), None);
+        assert_eq!(timeout_of(&cleared_env), [""]);
     }
 
     #[test]

@@ -238,7 +238,7 @@ function UnknownRequestCard({
       role="group"
       aria-label={t("unknown.title")}
       data-decor-part="notice"
-      className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
+      className="mb-2 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
@@ -489,7 +489,7 @@ function ApprovalCard({
       data-decor-part="notice"
       data-risk={isHighRisk ? "high" : "normal"}
       className={cn(
-        "relative mx-4 mb-3 overflow-hidden rounded-xl border py-2.5 ps-4 pe-3 shadow-sm before:absolute before:inset-y-0 before:start-0 before:w-[3px]",
+        "relative mb-2 overflow-hidden rounded-xl border py-2.5 ps-4 pe-3 shadow-sm before:absolute before:inset-y-0 before:start-0 before:w-[3px]",
         isHighRisk
           ? "border-destructive/40 bg-gradient-to-r from-destructive/[0.06] via-card/95 to-card/95 before:bg-destructive"
           : "border-amber-500/30 bg-gradient-to-r from-amber-500/[0.05] via-card/95 to-card/95 before:bg-amber-500"

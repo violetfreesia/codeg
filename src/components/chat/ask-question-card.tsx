@@ -574,7 +574,13 @@ export function AskQuestionCard({
                 onValueChange={setActiveId}
                 className="flex min-h-0 flex-col gap-2"
               >
-                <TabsList className="w-full shrink-0">
+                <TabsList
+                  className={cn(
+                    "w-full shrink-0",
+                    questions.length > 4 &&
+                      "h-auto flex-wrap justify-start gap-1 rounded-2xl p-1 group-data-horizontal/tabs:h-auto"
+                  )}
+                >
                   {questions.map((q, i) => {
                     const done = isAnswered(state[q.id])
                     return (
@@ -583,7 +589,10 @@ export function AskQuestionCard({
                         value={q.id}
                         disabled={submitting}
                         data-answered={done ? "true" : "false"}
-                        className="min-w-0 gap-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm data-[answered=true]:text-primary"
+                        className={cn(
+                          "min-w-0 gap-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm data-[answered=true]:text-primary",
+                          questions.length > 4 && "h-7 flex-none px-2.5 text-xs"
+                        )}
                       >
                         {done ? (
                           <Check className="size-3.5 shrink-0 text-primary" />

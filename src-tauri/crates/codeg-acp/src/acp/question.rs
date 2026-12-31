@@ -46,7 +46,7 @@ pub use codeg_protocol::acp::question::*;
 /// because `agy acp` advertises no limit to its model: cutting its form at four
 /// would hide choices from the user and report an unseen question to the model
 /// as "User Skipped".
-pub const MAX_FORM_QUESTIONS: usize = 10;
+pub const MAX_FORM_QUESTIONS: usize = 15;
 pub const MAX_FORM_OPTIONS: usize = 20;
 
 /// The pending (awaiting-answer) question set stored on
@@ -3881,10 +3881,10 @@ mod tests {
 
     #[test]
     fn parse_grok_ext_clamps_questions_and_options_to_bounds() {
-        // 6 questions, each with 6 options — both past codeg's maxima.
-        let many: Vec<Value> = (0..6)
+        // Past codeg's maxima for both questions and options.
+        let many: Vec<Value> = (0..(MAX_QUESTIONS + 2))
             .map(|qi| {
-                let opts: Vec<Value> = (0..6)
+                let opts: Vec<Value> = (0..(MAX_OPTIONS + 2))
                     .map(|oi| json!({ "label": format!("q{qi}o{oi}"), "description": "" }))
                     .collect();
                 json!({ "question": format!("Question {qi}?"), "options": opts })

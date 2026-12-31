@@ -698,9 +698,39 @@ pub struct SpawnedCall {
     pub request_id: Value,
     /// String form of `request_id` for inflight bookkeeping.
     pub request_id_key: String,
+    /// Optional MCP `_meta.progressToken` carried by long-blocking human
+    /// interaction calls (`ask_user_question`) so the stdio loop can emit
+    /// periodic `notifications/progress` keepalives.
+    pub progress_token: Option<Value>,
     /// The future that performs the UDS round-trip racing the cancel channel
     /// and resolves to the [`SpawnResult`] to relay (and optionally commit).
     pub future: futures_util::future::BoxFuture<'static, SpawnResult>,
+}
+
+/// Extract a valid MCP `params._meta.progressToken` (non-empty string or
+/// number) from a `tools/call` request's `params`.
+fn extract_progress_token(params: &Value) -> Option<Value> {
+    let token = params.get("_meta")?.get("progressToken")?;
+    match token {
+        Value::String(s) if !s.is_empty() => Some(Value::String(s.clone())),
+        Value::Number(n) => Some(Value::Number(n.clone())),
+        _ => None,
+    }
+}
+
+/// Build an MCP `notifications/progress` frame for a parked human-interaction
+/// call (`ask_user_question`) so hosts supporting `resetTimeoutOnProgress`
+/// keep the request alive while the user reads the card.
+pub fn progress_notification(token: &Value, progress: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+            "progressToken": token,
+            "progress": progress,
+            "message": "Waiting for user response",
+        }
+    })
 }
 
 /// Parse a stdin line and produce a [`LineAction`]. The binary handles the
@@ -1164,6 +1194,7 @@ async fn build_tools_call_spawn(
     id: Value,
     params: Value,
 ) -> LineAction {
+    let progress_token = extract_progress_token(&params);
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
@@ -1455,7 +1486,13 @@ async fn build_tools_call_spawn(
             // socket, which the listener observes (peer-close) to tear the
             // pending question down — no broker-side cancel to dispatch.
             let round_trip = Box::pin(async move { client_ask_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_ask_result).await
+            match register_and_spawn(inflight, id, None, round_trip, render_ask_result).await {
+                LineAction::Spawn(mut spawned) => {
+                    spawned.progress_token = progress_token;
+                    LineAction::Spawn(spawned)
+                }
+                other => other,
+            }
         }
         "get_session_info" => {
             // `session_id` is the codeg conversation id the agent read out of a
@@ -2064,6 +2101,7 @@ async fn register_and_spawn(
     LineAction::Spawn(SpawnedCall {
         request_id: id,
         request_id_key: id_key,
+        progress_token: None,
         future,
     })
 }
@@ -2160,6 +2198,7 @@ async fn register_and_spawn_feedback(
     LineAction::Spawn(SpawnedCall {
         request_id: id,
         request_id_key: id_key,
+        progress_token: None,
         future,
     })
 }
@@ -6434,13 +6473,23 @@ mod tests {
     async fn ask_user_question_spawns_when_valid_and_enabled() {
         let line = json!({
             "jsonrpc": "2.0", "id": 40, "method": "tools/call",
-            "params": { "name": "ask_user_question", "arguments": ask_args() }
+            "params": {
+                "name": "ask_user_question",
+                "arguments": ask_args(),
+                "_meta": { "progressToken": "tok-ask-1" }
+            }
         })
         .to_string();
-        assert!(matches!(
-            dispatch_with_features(ASK_ONLY, &line).await,
-            LineAction::Spawn(_)
-        ));
+        match dispatch_with_features(ASK_ONLY, &line).await {
+            LineAction::Spawn(spawned) => {
+                assert_eq!(spawned.progress_token, Some(json!("tok-ask-1")));
+            }
+            _ => panic!("expected Spawn for ask_user_question"),
+        }
+        let note = progress_notification(&json!("tok-ask-1"), 2);
+        assert_eq!(note["method"], "notifications/progress");
+        assert_eq!(note["params"]["progressToken"], "tok-ask-1");
+        assert_eq!(note["params"]["progress"], 2);
     }
 
     #[tokio::test]

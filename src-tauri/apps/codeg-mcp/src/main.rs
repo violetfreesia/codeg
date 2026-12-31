@@ -40,14 +40,20 @@
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use codeg_mcp::companion::{
-    dispatch_line, drain_and_cancel_all, CompanionContext, CompanionFeatures, InflightCalls,
-    JsonRpcResponse, LineAction, SpawnResult,
+    dispatch_line, drain_and_cancel_all, progress_notification, CompanionContext,
+    CompanionFeatures, InflightCalls, JsonRpcResponse, LineAction, SpawnResult,
 };
 use codeg_mcp::parent_watcher::{wait_for_parent_exit, DEFAULT_POLL_INTERVAL};
+use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
 use tokio::sync::Mutex;
+
+/// Heartbeat interval for `notifications/progress` on parked human-interaction
+/// calls (`ask_user_question`) when the MCP client supplied `_meta.progressToken`.
+const ASK_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 
 struct Args {
     parent_connection_id: String,
@@ -179,13 +185,13 @@ fn parse_csv(raw: Option<&str>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Serialize a `JsonRpcResponse` and append a newline; small enough to keep
-/// inline so the write-mutex critical section stays tight.
-async fn write_response(
+/// Serialize a JSON-RPC frame (response or notification) and append a newline;
+/// small enough to keep inline so the write-mutex critical section stays tight.
+async fn write_json_line<T: Serialize>(
     stdout: &Arc<Mutex<Stdout>>,
-    resp: &JsonRpcResponse,
+    frame: &T,
 ) -> std::io::Result<()> {
-    let serialized = serde_json::to_string(resp).map_err(|e| {
+    let serialized = serde_json::to_string(frame).map_err(|e| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
     })?;
     let mut guard = stdout.lock().await;
@@ -193,6 +199,13 @@ async fn write_response(
     guard.write_all(b"\n").await?;
     guard.flush().await?;
     Ok(())
+}
+
+async fn write_response(
+    stdout: &Arc<Mutex<Stdout>>,
+    resp: &JsonRpcResponse,
+) -> std::io::Result<()> {
+    write_json_line(stdout, resp).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -301,7 +314,34 @@ async fn main() -> ExitCode {
                             let SpawnResult {
                                 response,
                                 after_relay,
-                            } = spawned.future.await;
+                            } = if let Some(token) = spawned.progress_token {
+                                let mut future = spawned.future;
+                                let mut ticker = tokio::time::interval(ASK_PROGRESS_INTERVAL);
+                                ticker.set_missed_tick_behavior(
+                                    tokio::time::MissedTickBehavior::Delay,
+                                );
+                                // Skip the immediate 0ms tick so heartbeats fire at 15s, 30s, ...
+                                ticker.tick().await;
+                                let mut step: u64 = 0;
+                                loop {
+                                    tokio::select! {
+                                        res = &mut future => break res,
+                                        _ = ticker.tick() => {
+                                            step += 1;
+                                            let note = progress_notification(&token, step);
+                                            if let Err(e) = write_json_line(&stdout, &note).await {
+                                                let _ = writeln!(
+                                                    std::io::stderr(),
+                                                    "codeg-mcp: write progress: {e}"
+                                                );
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                spawned.future.await
+                            };
                             // `None` → cancellation won; suppress per MCP spec.
                             let Some(resp) = response else {
                                 return;
