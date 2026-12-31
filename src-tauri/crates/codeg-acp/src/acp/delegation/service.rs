@@ -326,6 +326,14 @@ mod tests {
         ) -> crate::acp::session_info::SessionInfo {
             crate::acp::session_info::SessionInfo::not_found(session_id)
         }
+
+        async fn update_title(
+            &self,
+            _session_id: i32,
+            _title: String,
+        ) -> crate::acp::session_info::SessionTitleUpdateOutcome {
+            crate::acp::session_info::SessionTitleUpdateOutcome::rejected("stub")
+        }
     }
 
     #[async_trait]

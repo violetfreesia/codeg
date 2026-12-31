@@ -73,6 +73,194 @@ impl From<AgentDelegationDefaults> for DelegationAgentDefaults {
     }
 }
 
+/// What a `delegate_to_agent` call EXPLICITLY asked for, for this one task:
+/// the model the child runs on and the thinking level it reasons at.
+///
+/// Deliberately two named fields and nothing else. The agent's own option ids
+/// (`model`, `thought_level`, `reasoning_effort`, …) differ per agent, and the
+/// rest of an agent's options (permission modes, tool toggles) have nothing to
+/// do with choosing a model — so the delegating agent names the two it means,
+/// and the app maps them onto whatever the target actually exposes (see
+/// `acp::delegation::options`).
+///
+/// An explicit value is a REQUIREMENT, not a preference: it must end up
+/// applied on the child, or the task fails without running. Values inherited
+/// from the delegation defaults or the assistant keep the existing lenient
+/// behaviour.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationOverrides {
+    /// The exact model id the target advertises (e.g. `provider/model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A thinking level the selected model supports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+impl DelegationOverrides {
+    /// No explicit selection — the child launches exactly as it did before.
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.thinking.is_none()
+    }
+
+    /// Read `model` / `thinking` out of a call's raw arguments. THE one
+    /// parser: the listener builds the request with it, and the lifecycle
+    /// keys the parent-side `tool_call` with it, so both sides of the
+    /// correlation key see the same values for the same arguments.
+    ///
+    /// Absent, non-string and whitespace-only all collapse to `None`: an LLM
+    /// passing `""` to mean "use the default" gets the default rather than a
+    /// validation error.
+    pub fn from_args(args: &serde_json::Value) -> Self {
+        let read = |field: &str| {
+            args.get(field)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Self {
+            model: read("model"),
+            thinking: read("thinking"),
+        }
+    }
+}
+
+/// Wire-stable `code` strings for a model / thinking selection that could not
+/// be honored. They ship to the delegating LLM (which acts on them by picking
+/// another value) and to `get_agent_options`, so don't rename them.
+pub mod option_error_codes {
+    /// The target does not offer the requested model.
+    pub const INVALID_MODEL: &str = "invalid_model";
+    /// The selected model does not offer the requested thinking level.
+    pub const INVALID_THINKING: &str = "invalid_thinking";
+    /// The target exposes no model selector at all.
+    pub const MODEL_NOT_SUPPORTED: &str = "model_not_supported";
+    /// The target exposes no thinking-level selector at all.
+    pub const THINKING_NOT_SUPPORTED: &str = "thinking_not_supported";
+    /// The target's options could not be read (not installed, launch failed…).
+    pub const AGENT_PROBE_FAILED: &str = "agent_probe_failed";
+    /// The target never published its options within the probe budget.
+    pub const AGENT_PROBE_TIMEOUT: &str = "agent_probe_timeout";
+    /// The target is switched off in settings.
+    pub const AGENT_DISABLED: &str = "agent_disabled";
+    /// The selection was sent but the session does not hold it, and the
+    /// mismatch is not attributable to a single option.
+    pub const CONFIG_APPLY_FAILED: &str = "config_apply_failed";
+    /// The session never confirmed its options within the budget.
+    pub const CONFIG_CONFIRMATION_TIMEOUT: &str = "config_confirmation_timeout";
+    /// Delegation is switched off, so nothing may be inspected for it.
+    pub const DELEGATION_DISABLED: &str = "delegation_disabled";
+}
+
+/// Why a model / thinking selection was refused, in a shape the delegating
+/// agent can act on: which option, what it asked for, and what the target
+/// actually offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationOptionError {
+    /// One of [`option_error_codes`].
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<AgentType>,
+    /// The model the call selected, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The value that was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
+    /// The values that would have been accepted, in the target's own order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available: Vec<String>,
+}
+
+impl DelegationOptionError {
+    /// A refusal with only a code and a message — for the failures that name
+    /// no single option (probe failures, a disabled agent).
+    pub fn plain(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            agent_type: None,
+            model: None,
+            requested: None,
+            available: Vec::new(),
+        }
+    }
+
+    pub fn for_agent(mut self, agent_type: AgentType) -> Self {
+        self.agent_type = Some(agent_type);
+        self
+    }
+}
+
+/// One model a delegation target advertises.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModelInfo {
+    /// The exact id to pass as `delegate_to_agent`'s `model`.
+    pub id: String,
+    pub name: String,
+}
+
+/// What a delegation would run with when it names no model / thinking:
+/// the delegation default when one is configured, otherwise the agent's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOptionDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+/// The thinking levels ONE model supports — which model, and its levels in
+/// the order the agent lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinkingLevels {
+    pub model: String,
+    pub levels: Vec<String>,
+}
+
+/// Which of the two selections the target exposes at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOptionCapabilities {
+    pub model: bool,
+    pub thinking: bool,
+}
+
+/// What [`get_agent_options`] answers with: the models a delegation target
+/// offers, the thinking levels of one of them, and what an unadorned
+/// delegation would use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOptionsReport {
+    pub agent_type: AgentType,
+    /// The assistant the call named, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    pub models: Vec<AgentModelInfo>,
+    pub defaults: AgentOptionDefaults,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevels>,
+    pub capabilities: AgentOptionCapabilities,
+    /// Whether this answer came from the in-process cache rather than a fresh
+    /// probe (`refresh: true` always probes).
+    pub cached: bool,
+}
+
+/// The answer to a `get_agent_options` round trip. A refusal is a first-class
+/// answer, not a transport error: the delegating agent reads it and corrects
+/// the call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AgentOptionsOutcome {
+    Ok(AgentOptionsReport),
+    /// `failed` rather than the variant's own name: it is the status word the
+    /// delegating agent already reads on every delegation report.
+    #[serde(rename = "failed")]
+    Err {
+        error: DelegationOptionError,
+    },
+}
+
 /// The assistant a `delegate_to_agent` call targets — one of the owner's
 /// personal assistants, named by its uid (`bot`) or, from an old link, by
 /// the collaboration settings' assistant it was converted from
@@ -290,6 +478,10 @@ pub struct DelegationRequest {
     /// call by too: never the assistant it was resolved to.
     #[serde(skip)]
     pub asked: Option<DelegationTarget>,
+    /// What the call explicitly selected for this task (model / thinking).
+    /// Empty for every call that names neither — the pre-existing behaviour.
+    #[serde(default)]
+    pub overrides: DelegationOverrides,
 }
 
 impl DelegationRequest {
@@ -579,6 +771,11 @@ pub struct DelegationTaskReport {
     /// tool, or the session it ran in is no longer in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<DelegationProgress>,
+    /// Why an explicitly selected model / thinking level was refused, when
+    /// that is what failed the task. Carries the values the target would have
+    /// accepted, so the delegating agent can pick one and try again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<DelegationOptionError>,
 }
 
 impl DelegationTaskReport {
@@ -758,6 +955,7 @@ mod target_tests {
             working_dir: None,
             requested_working_dir: None,
             external_handle: None,
+            overrides: DelegationOverrides::default(),
             assistant: None,
             asked: None,
         }
@@ -783,6 +981,7 @@ mod target_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// An entry of options alone names no source, and is written as it always
     /// was.
@@ -857,5 +1056,111 @@ mod tests {
             unreachable!()
         };
         assert!(message.contains("sign in"), "message was {message:?}");
+    }
+
+    /// `from_args` is THE parser for `model` / `thinking`: the listener and the
+    /// lifecycle's correlation key both run it over the same arguments, so an
+    /// argument shape it reads one way on one side and another way on the other
+    /// would mis-bind two parallel delegations.
+    #[test]
+    fn overrides_read_only_non_blank_strings() {
+        let read = |args: serde_json::Value| DelegationOverrides::from_args(&args);
+        assert_eq!(read(json!({})), DelegationOverrides::default());
+        assert!(read(json!({})).is_empty());
+        assert_eq!(
+            read(json!({"model": "  provider/model  ", "thinking": "high"})),
+            DelegationOverrides {
+                model: Some("provider/model".into()),
+                thinking: Some("high".into()),
+            }
+        );
+        // Blank, null and non-string all mean "not selected" — never an error.
+        for blank in [json!(""), json!("   "), json!(null), json!(3), json!(true)] {
+            assert_eq!(
+                read(json!({"model": blank, "thinking": blank})),
+                DelegationOverrides::default(),
+                "{blank} must not select anything"
+            );
+        }
+    }
+
+    /// The overrides ride the request and the child row as JSON; an old row
+    /// (or an old request) without the field must still decode.
+    #[test]
+    fn overrides_round_trip_and_default_on_the_wire() {
+        let overrides = DelegationOverrides {
+            model: Some("m".into()),
+            thinking: None,
+        };
+        let wire = serde_json::to_value(&overrides).unwrap();
+        assert_eq!(wire, json!({"model": "m"}));
+        assert_eq!(
+            serde_json::from_value::<DelegationOverrides>(wire).unwrap(),
+            overrides
+        );
+        assert_eq!(
+            serde_json::from_value::<DelegationOverrides>(json!({})).unwrap(),
+            DelegationOverrides::default()
+        );
+    }
+
+    /// A failure carries what the target would have accepted, and the
+    /// report's `error` is absent (not null) when nothing was refused.
+    #[test]
+    fn an_option_error_serializes_with_its_available_values() {
+        let err = DelegationOptionError {
+            code: option_error_codes::INVALID_THINKING.into(),
+            message: "no such level".into(),
+            agent_type: Some(AgentType::Pi),
+            model: Some("provider/model".into()),
+            requested: Some("max".into()),
+            available: vec!["low".into(), "high".into()],
+        };
+        let wire = serde_json::to_value(&err).unwrap();
+        assert_eq!(wire["code"], "invalid_thinking");
+        assert_eq!(wire["available"], json!(["low", "high"]));
+        let bare = serde_json::to_value(DelegationOptionError::plain("x", "y")).unwrap();
+        assert!(bare.get("available").is_none());
+        assert!(bare.get("model").is_none());
+    }
+
+    #[test]
+    fn an_agent_options_outcome_is_tagged_by_status() {
+        let failed = AgentOptionsOutcome::Err {
+            error: DelegationOptionError::plain("agent_probe_failed", "nope"),
+        };
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap()["status"],
+            json!("failed")
+        );
+        let ok = AgentOptionsOutcome::Ok(AgentOptionsReport {
+            agent_type: AgentType::Pi,
+            bot: None,
+            models: vec![AgentModelInfo {
+                id: "provider/model".into(),
+                name: "Model".into(),
+            }],
+            defaults: AgentOptionDefaults {
+                model: Some("provider/model".into()),
+                thinking: None,
+            },
+            thinking: Some(ThinkingLevels {
+                model: "provider/model".into(),
+                levels: vec!["low".into()],
+            }),
+            capabilities: AgentOptionCapabilities {
+                model: true,
+                thinking: true,
+            },
+            cached: false,
+        });
+        let wire = serde_json::to_value(&ok).unwrap();
+        assert_eq!(wire["status"], "ok");
+        assert_eq!(wire["models"][0]["id"], "provider/model");
+        assert_eq!(wire["thinking"]["levels"], json!(["low"]));
+        assert_eq!(
+            wire["capabilities"],
+            json!({"model": true, "thinking": true})
+        );
     }
 }

@@ -2137,6 +2137,8 @@ fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
         (AgentType::OpenCode, "codeg-mcp_item_list"),
         (AgentType::Antigravity, "codeg-mcp_bot_list"),
         (AgentType::Antigravity, "Run mcp_codeg-mcp_get_session_info"),
+        (AgentType::Antigravity, "Run mcp_codeg-mcp_get_current_session"),
+        (AgentType::ClaudeCode, "mcp__codeg-mcp__get_current_session"),
         (AgentType::Antigravity, "mcp_codeg-mcp_overview"),
     ] {
         assert_eq!(pick(agent, read, true).as_deref(), Some("allow-once"), "{read}");
@@ -2144,6 +2146,7 @@ fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
     }
     for (agent, other) in [
         (AgentType::ClaudeCode, "mcp__codeg-mcp__bot_message"),
+        (AgentType::ClaudeCode, "mcp__codeg-mcp__set_session_title"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__item_update"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__pr_status"),

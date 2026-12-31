@@ -21,6 +21,9 @@
 //!   * `call` — [`BrokerRequest`] for `delegate_to_agent`; returns a
 //!     [`BrokerResponse`] wrapping a `DelegationTaskReport` (a `Running` ack, or
 //!     a terminal report).
+//!   * `agent_options` — [`BrokerAgentOptionsRequest`] for `get_agent_options`;
+//!     returns a serialized `AgentOptionsOutcome` (the target's models and
+//!     thinking levels, or a refusal).
 //!   * `status` — [`BrokerStatusRequest`] for `get_delegation_status`. Carries a
 //!     `task_ids` list (one or many) and an optional `wait_ms` long-poll —
 //!     omitted is an immediate snapshot, an explicit `0` blocks until a task is
@@ -104,6 +107,21 @@ pub struct BrokerCancelRequest {
     pub external_handle: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Ask what a delegation target offers: the models it can run, the thinking
+/// levels of one of them, and what an unadorned delegation would use. Backs
+/// the `get_agent_options` MCP tool. Authenticated by the same per-launch
+/// `token`; like [`BrokerRequest`] it carries the raw `arguments` JSON, which
+/// the main process re-parses (the target exactly as `delegate_to_agent`
+/// would read it, so the two tools can never disagree about what a name
+/// means). Answered with a serialized
+/// [`super::types::AgentOptionsOutcome`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerAgentOptionsRequest {
+    pub token: String,
+    /// Raw `arguments` JSON from the MCP `tools/call` request.
+    pub input: Value,
 }
 
 /// Query the status (and, optionally, block briefly for the result) of one or
@@ -229,6 +247,25 @@ pub struct BrokerSessionRequest {
     /// The turns before this one, counted from 1, instead of the most recent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u32>,
+}
+
+/// Read metadata for the caller's own current codeg session. Backs the
+/// `get_current_session` MCP tool. Authenticated by the per-launch `token`;
+/// the listener resolves the caller's `parent_connection_id` to its bound
+/// `conversation_id` and returns metadata only (no transcript parse).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerCurrentSessionRequest {
+    pub token: String,
+}
+
+/// Rename the caller's own current codeg session. Backs the
+/// `set_session_title` MCP tool. Authenticated by the per-launch `token`;
+/// the listener resolves the caller's `parent_connection_id` to its bound
+/// `conversation_id`, writes and locks the title, and broadcasts the update.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerSetSessionTitleRequest {
+    pub token: String,
+    pub title: String,
 }
 
 /// Report a progress milestone for the work task driving the parent session.
@@ -489,6 +526,7 @@ pub struct BrokerComputerActRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BrokerMessage {
     Call(BrokerRequest),
+    AgentOptions(BrokerAgentOptionsRequest),
     Cancel(BrokerCancelRequest),
     Status(BrokerStatusRequest),
     CancelTask(BrokerCancelTaskRequest),
@@ -498,6 +536,8 @@ pub enum BrokerMessage {
     CommitFeedback(BrokerCommitFeedbackRequest),
     Ask(BrokerAskRequest),
     SessionInfo(BrokerSessionRequest),
+    CurrentSession(BrokerCurrentSessionRequest),
+    SetSessionTitle(BrokerSetSessionTitleRequest),
     TaskProgress(BrokerTaskProgressRequest),
     TaskComplete(BrokerTaskCompleteRequest),
     ResultSchema(BrokerResultSchemaRequest),
@@ -830,6 +870,16 @@ pub async fn client_round_trip(
     message_round_trip(socket_path, &BrokerMessage::Call(req.clone())).await
 }
 
+/// Dispatch a `get_agent_options` query and read back the serialized
+/// [`super::types::AgentOptionsOutcome`]. The round trip starts a real agent
+/// process when the answer is not cached, so it can be as slow as a launch.
+pub async fn client_agent_options_round_trip(
+    socket_path: &str,
+    req: &BrokerAgentOptionsRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::AgentOptions(req.clone())).await
+}
+
 /// Dispatch a `get_delegation_status` query and read back the
 /// `{ "tasks": [report, ...] }` envelope (one report per requested id, in
 /// request order).
@@ -907,6 +957,25 @@ pub async fn client_session_round_trip(
     req: &BrokerSessionRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::SessionInfo(req.clone())).await
+}
+
+/// Dispatch a `get_current_session` request and read back the serialized
+/// `acp::session_info::SessionInfo` metadata envelope for the caller's own
+/// conversation.
+pub async fn client_current_session_round_trip(
+    socket_path: &str,
+    req: &BrokerCurrentSessionRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::CurrentSession(req.clone())).await
+}
+
+/// Dispatch a `set_session_title` request and read back the serialized
+/// `acp::session_info::SessionTitleUpdateOutcome` envelope.
+pub async fn client_set_session_title_round_trip(
+    socket_path: &str,
+    req: &BrokerSetSessionTitleRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::SetSessionTitle(req.clone())).await
 }
 
 /// Dispatch a `task_progress` report and read back the `{ recorded }` ack.

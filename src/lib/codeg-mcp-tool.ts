@@ -43,6 +43,8 @@ import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
  */
 export const CODEG_MCP_WORKBENCH_TOOLS = [
   "get_session_info",
+  "get_current_session",
+  "set_session_title",
   "task_progress",
   "task_complete",
   "create_automation",
@@ -250,6 +252,14 @@ const ARG_SPECS: Record<
       if (typeof raw === "string" && raw.trim()) return raw.trim()
       return null
     },
+  },
+  get_current_session: {
+    fields: [],
+    detail: () => null,
+  },
+  set_session_title: {
+    fields: ["title"],
+    detail: (args) => str(args, "title"),
   },
   task_progress: {
     fields: ["message"],

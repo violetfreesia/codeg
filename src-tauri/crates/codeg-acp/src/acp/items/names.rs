@@ -29,6 +29,8 @@ const CODEG_TOOLS: &[&str] = &[
     "steer_delegation",
     "check_user_feedback",
     "get_session_info",
+    "get_current_session",
+    "set_session_title",
     "task_progress",
     "task_complete",
     "create_automation",

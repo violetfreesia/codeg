@@ -5603,6 +5603,7 @@ impl ConnectionManager {
                         cut_off_at: Set(cut_off_at),
                         background_work: Set(background_work),
                         turn_failed: Set(turn_failed),
+                        delegation_overrides: Set(None),
                     };
                     let inserted = sibling.insert(txn).await?;
                     copy_moves_for_fork(txn, conversation_id, inserted.id, &forked)
@@ -8767,11 +8768,22 @@ pub(crate) fn wrong_account(
     ))
 }
 
+/// How long a freshly (re)spawned child may take to publish its options before
+/// an explicit model / thinking selection is declared unconfirmed. The same
+/// budget the option probe gives a throwaway session: an agent that needs
+/// 8-10 s just to answer Initialize (Gemini) must not read as a failure.
+const CONFIG_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct ConnectionManagerSpawner {
     pub manager: Arc<ConnectionManager>,
     pub db: Arc<AppDatabase>,
     pub data_dir: Arc<PathBuf>,
+    /// What a probe of an agent's options answered last, and for how long it
+    /// stands (see `delegation::options_cache`). Shared by every clone, so a
+    /// burst of `get_agent_options` calls — or delegations that must resolve
+    /// an unknown agent's option ids — starts one agent, not one each.
+    pub options_cache: Arc<crate::acp::delegation::options_cache::AgentOptionsCache>,
 }
 
 #[async_trait::async_trait]
@@ -9152,6 +9164,100 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
             .cancel(&self.db.conn, conn_id)
             .await
             .map_err(|e| crate::acp::delegation::spawner::SpawnerError::Cancel(e.to_string()))
+    }
+
+    async fn describe_options(
+        &self,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        refresh: bool,
+    ) -> Result<
+        (crate::acp::types::AgentOptionsSnapshot, bool),
+        crate::acp::delegation::spawner::SpawnerError,
+    > {
+        use crate::acp::delegation::options_cache::AgentOptionsCacheKey;
+        use crate::acp::delegation::spawner::SpawnerError;
+        // A switched-off agent is refused here with its own error rather than
+        // through the launch env's generic message, so the caller can say
+        // "that agent is disabled" instead of "the probe failed".
+        let setting =
+            crate::db::service::agent_setting_service::get_by_agent_type(&self.db.conn, agent_type)
+                .await
+                .map_err(|e| SpawnerError::Probe(e.to_string()))?;
+        if setting.as_ref().is_some_and(|s| !s.enabled) {
+            return Err(SpawnerError::AgentDisabled(agent_type.to_string()));
+        }
+        // The agent's settings row is the part of a launch environment codeg
+        // can fingerprint cheaply: when it changes, the cached answer stops
+        // being about the same agent. Everything else (the agent's own config
+        // file, a provider's catalog) is covered by the cache's TTL and by
+        // `refresh`.
+        let revision = match &setting {
+            Some(s) => format!(
+                "{}:{}",
+                s.updated_at.timestamp_millis(),
+                s.model_provider_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_default()
+            ),
+            None => "unset".to_string(),
+        };
+        let key = AgentOptionsCacheKey {
+            agent_type,
+            working_dir: working_dir.clone(),
+            preferred_config_values: preferred_config_values.clone(),
+            revision,
+        };
+        let (snapshot, cached) = self
+            .options_cache
+            .get_or_probe(key, refresh, || async {
+                crate::commands::acp::acp_describe_agent_options_core(
+                    &self.manager,
+                    &self.db,
+                    self.data_dir.as_path(),
+                    agent_type,
+                    None,
+                    true,
+                    working_dir,
+                    preferred_config_values,
+                )
+                .await
+                .map_err(|e| match e {
+                    AcpError::ProbeTimedOut => SpawnerError::ProbeTimedOut,
+                    other => SpawnerError::Probe(other.to_string()),
+                })
+            })
+            .await?;
+        Ok((snapshot, cached))
+    }
+
+    async fn confirm_config(
+        &self,
+        conn_id: &str,
+        expected: &BTreeMap<String, String>,
+    ) -> Result<
+        crate::acp::delegation::options::ConfigConfirmation,
+        crate::acp::delegation::spawner::SpawnerError,
+    > {
+        use crate::acp::delegation::spawner::SpawnerError;
+        // The same wait the option probe uses: `selectors_ready`, plus the
+        // grace window for a straggling update. Establishment replays the
+        // preferred options BEFORE it reports ready, so a child that reports
+        // ready has already been asked — and the answer read here is the
+        // session's own, not what codeg hoped for.
+        let snapshot = self
+            .manager
+            .wait_for_session_options(conn_id, CONFIG_CONFIRM_TIMEOUT)
+            .await
+            .map_err(|e| match e {
+                AcpError::ProbeTimedOut => SpawnerError::ConfirmTimedOut,
+                other => SpawnerError::Confirm(other.to_string()),
+            })?;
+        Ok(crate::acp::delegation::options::confirm_against(
+            &snapshot.config_options,
+            expected,
+        ))
     }
 
     async fn disconnect(
@@ -10785,6 +10891,7 @@ mod tests {
             manager: Arc::clone(&mgr),
             db: Arc::new(db),
             data_dir: Arc::new(data_dir.path().to_path_buf()),
+            options_cache: Default::default(),
         };
         let resumed = spawner
             .spawn_for_resume(
@@ -11073,6 +11180,7 @@ mod tests {
                     parent_conversation_id: parent_id,
                     parent_tool_use_id: "pt-brief".into(),
                     delegation_call_id: "call-brief".into(),
+                    overrides: Default::default(),
                     assistant: Some(AssistantLink {
                         id: Some(3),
                         bot_uid: None,
@@ -12277,6 +12385,7 @@ mod tests {
                 parent_conversation_id: parent.id,
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
+                overrides: Default::default(),
                 assistant: None,
                 agent_instance: None,
             }),
@@ -16399,6 +16508,7 @@ mod tests {
             manager: Arc::clone(&manager),
             db: Arc::new(db),
             data_dir: Arc::new(tmp.path().join("data")),
+            options_cache: Default::default(),
         };
 
         let fresh = spawner

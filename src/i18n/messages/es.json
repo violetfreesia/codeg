@@ -4265,6 +4265,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Leyendo la sesión {session}",
         "getSessionInfoNoId": "Leyendo una sesión",
+        "getCurrentSession": "Leyendo la sesión actual",
+        "setSessionTitle": "Renombrando la sesión a {title}",
+        "setSessionTitleNoTitle": "Renombrando la sesión actual",
         "taskProgress": "Progreso: {message}",
         "taskProgressNoMessage": "Informando el progreso de la tarea",
         "taskComplete": "Tarea finalizada · {verdict}",

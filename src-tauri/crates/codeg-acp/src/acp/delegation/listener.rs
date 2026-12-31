@@ -28,23 +28,24 @@ use crate::acp::computer_tools::{
     ComputerToolAccess, ComputerVerifyOutcome, ComputerWindowsOutcome, ERROR_NO_SUCH_TARGET,
 };
 use crate::acp::delegation::transport::{
-    read_frame, write_frame, BrokerAskRequest, BrokerBrowserActRequest,
+    read_frame, write_frame, BrokerAgentOptionsRequest, BrokerAskRequest, BrokerBrowserActRequest,
     BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest,
     BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest,
     BrokerCancelRequest, BrokerCancelTaskRequest, BrokerComputerActRequest,
     BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerLaunchRequest,
-    BrokerComputerSnapshotRequest,
-    BrokerComputerVerifyRequest, BrokerComputerWindowsRequest, BrokerCommitFeedbackRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage, BrokerRequest,
-    BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
-    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest,
+    BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
+    BrokerCommitFeedbackRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
+    BrokerCurrentSessionRequest, BrokerFeedbackRequest, BrokerListAssistantsRequest,
+    BrokerMessage, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
+    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerSetSessionTitleRequest,
     BrokerStatusRequest, BrokerSteerTaskRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
 use crate::acp::delegation::assistants::assistant_not_found_message;
 use crate::acp::delegation::types::{
-    delegation_target_from_args, DelegationRequest, DelegationTarget, DelegationTargetError,
-    DelegationTaskReport, ResumeDelegationRequest, TaskStatus,
+    delegation_target_from_args, AgentOptionsOutcome, DelegationOptionError, DelegationOverrides,
+    DelegationRequest, DelegationTarget, DelegationTargetError, DelegationTaskReport,
+    ResumeDelegationRequest, TaskStatus,
 };
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{FeedbackStatus, PendingFeedback, SessionFeedbackAccess, MAX_FEEDBACK_CHARS};
@@ -53,7 +54,9 @@ use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
 use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthoringAccess};
 use crate::acp::result_tool::ResultToolAccess;
-use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
+use crate::acp::session_info::{
+    normalize_session_title, SessionInfo, SessionInfoAccess, SessionTitleUpdateOutcome,
+};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::models::AgentPick;
 use serde_json::Value;
@@ -464,6 +467,9 @@ impl DelegationListener {
                 outcome: self.process_list_assistants(req).await,
             },
             BrokerMessage::Call(req) => report_response(self.process(req).await)?,
+            BrokerMessage::AgentOptions(req) => {
+                agent_options_response(self.process_agent_options(req).await)?
+            }
             BrokerMessage::Status(req) => {
                 // A status long-poll — especially `wait_ms = 0` (block until
                 // terminal) — can park for the whole lifetime of the child.
@@ -625,6 +631,12 @@ impl DelegationListener {
                 // a long-poll or a human — the bounded parse always completes —
                 // and there is nothing to tear down on cancel.
                 session_response(self.process_session_info(req).await)?
+            }
+            BrokerMessage::CurrentSession(req) => {
+                session_response(self.process_current_session(req).await)?
+            }
+            BrokerMessage::SetSessionTitle(req) => {
+                session_title_update_response(self.process_set_session_title(req).await)?
             }
             BrokerMessage::TaskProgress(req) => {
                 task_ack_response(self.process_task_progress(req).await)?
@@ -1170,6 +1182,56 @@ impl DelegationListener {
             .await
     }
 
+    /// Validate the token, resolve the caller's own bound conversation id, and
+    /// return its metadata (without parsing the transcript).
+    async fn process_current_session(&self, req: BrokerCurrentSessionRequest) -> SessionInfo {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return SessionInfo::not_found(0);
+        };
+        let Some(conversation_id) = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+        else {
+            return SessionInfo {
+                found: false,
+                session_id: 0,
+                note: Some(
+                    "This connection is not yet bound to a saved codeg session.".to_string(),
+                ),
+                ..Default::default()
+            };
+        };
+        self.session_info.resolve(conversation_id, 0, None).await
+    }
+
+    /// Validate the token + title, resolve the caller's own bound conversation
+    /// id, and update/lock its title.
+    async fn process_set_session_title(
+        &self,
+        req: BrokerSetSessionTitleRequest,
+    ) -> SessionTitleUpdateOutcome {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return SessionTitleUpdateOutcome::rejected("Invalid or expired session token.");
+        };
+        let clean_title = match normalize_session_title(&req.title) {
+            Ok(t) => t,
+            Err(note) => return SessionTitleUpdateOutcome::rejected(note),
+        };
+        let Some(conversation_id) = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+        else {
+            return SessionTitleUpdateOutcome::rejected(
+                "This connection is not yet bound to a saved codeg session.",
+            );
+        };
+        self.session_info
+            .update_title(conversation_id, clean_title)
+            .await
+    }
+
     /// Validate the token and list the browser tabs an agent may know about.
     ///
     /// An invalid token gets the same answer a runtime with no browser gets:
@@ -1620,8 +1682,110 @@ impl DelegationListener {
             external_handle: req.external_handle,
             assistant,
             asked: Some(asked),
+            // What the call explicitly selected for this task. Parsed by the
+            // one parser the lifecycle keys the parent-side `tool_call` with,
+            // so both sides of the correlation key see the same values.
+            overrides: DelegationOverrides::from_args(&req.input),
         };
         self.broker.start_delegation(delegation_req).await
+    }
+
+    /// `get_agent_options`: what a delegation target offers — its models, the
+    /// thinking levels of one of them, and what a delegation that names
+    /// neither would run with.
+    ///
+    /// The target is read with the SAME parser `delegate_to_agent` uses, and
+    /// the same gates apply (a valid token, delegation on, depth) — a target
+    /// that could not be delegated to is not inspected either. Every refusal
+    /// is an ordinary answer (`status: "failed"`), never a transport error:
+    /// the delegating agent reads it and corrects the call.
+    async fn process_agent_options(&self, req: BrokerAgentOptionsRequest) -> AgentOptionsOutcome {
+        let refused = |code: &str, message: &str| AgentOptionsOutcome::Err {
+            error: DelegationOptionError::plain(code, message),
+        };
+        let entry = match self.tokens.lookup(&req.token).await {
+            Some(e) => e,
+            None => return refused("invalid_token", "invalid token"),
+        };
+        let Some(parent_conversation_id) = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+        else {
+            return refused("parent_session_gone", "parent has no active conversation");
+        };
+        let asked = match delegation_target_from_args(&req.input) {
+            Ok(t) => t,
+            Err(DelegationTargetError::InvalidBot(raw))
+            | Err(DelegationTargetError::InvalidAssistantId(raw)) => {
+                return self.agent_options_not_found(&raw).await;
+            }
+            Err(DelegationTargetError::InvalidAgentType(raw)) => {
+                return refused("invalid_agent_type", &format!("unknown agent_type '{raw}'"));
+            }
+            Err(DelegationTargetError::Missing) => {
+                return refused(
+                    "invalid_agent_type",
+                    "missing agent_type (or bot, to inspect an assistant)",
+                );
+            }
+        };
+        let (agent_type, assistant) = match &asked {
+            DelegationTarget::Agent(instance) => (instance.kind(), None),
+            DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
+                Some((pick, assistant)) => (pick.agent, Some(assistant)),
+                None => return self.agent_options_not_found(uid).await,
+            },
+            DelegationTarget::Assistant(id) => {
+                match self.broker.resolve_legacy_assistant(*id).await {
+                    Some((pick, assistant)) => (pick.agent, Some(assistant)),
+                    None => return self.agent_options_not_found(&id.to_string()).await,
+                }
+            }
+        };
+        let model = req
+            .input
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let working_dir = req
+            .input
+            .get("working_dir")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| Some(entry.working_dir.to_string_lossy().to_string()));
+        let refresh = req
+            .input
+            .get("refresh")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match self
+            .broker
+            .describe_agent_options(
+                parent_conversation_id,
+                agent_type,
+                assistant.as_ref(),
+                working_dir,
+                model,
+                refresh,
+            )
+            .await
+        {
+            Ok(report) => AgentOptionsOutcome::Ok(report),
+            Err(error) => AgentOptionsOutcome::Err { error: *error },
+        }
+    }
+
+    async fn agent_options_not_found(&self, asked: &str) -> AgentOptionsOutcome {
+        let roster = self.broker.assistant_roster().await;
+        AgentOptionsOutcome::Err {
+            error: DelegationOptionError::plain(
+                "assistant_not_found",
+                assistant_not_found_message(asked, &roster),
+            ),
+        }
     }
 
     async fn assistant_not_found(&self, asked: &str) -> DelegationTaskReport {
@@ -1631,6 +1795,17 @@ impl DelegationListener {
             &assistant_not_found_message(asked, &roster),
         )
     }
+}
+
+/// Serialize a resolved [`AgentOptionsOutcome`] into a [`BrokerResponse`] for
+/// the `AgentOptions` arm — the companion renders it into the
+/// `get_agent_options` tool result.
+fn agent_options_response(outcome: AgentOptionsOutcome) -> std::io::Result<BrokerResponse> {
+    Ok(BrokerResponse {
+        outcome: serde_json::to_value(&outcome).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+        })?,
+    })
 }
 
 /// Serialize a [`DelegationTaskReport`] into a [`BrokerResponse`] for the wire.
@@ -1694,6 +1869,19 @@ fn ask_response(outcome: &QuestionOutcome) -> std::io::Result<BrokerResponse> {
 fn session_response(info: SessionInfo) -> std::io::Result<BrokerResponse> {
     Ok(BrokerResponse {
         outcome: serde_json::to_value(&info).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+        })?,
+    })
+}
+
+/// Serialize a [`SessionTitleUpdateOutcome`] into a [`BrokerResponse`] for the
+/// `SetSessionTitle` arm — the companion renders it into the `set_session_title`
+/// tool result.
+fn session_title_update_response(
+    outcome: SessionTitleUpdateOutcome,
+) -> std::io::Result<BrokerResponse> {
+    Ok(BrokerResponse {
+        outcome: serde_json::to_value(&outcome).map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
         })?,
     })
@@ -1887,6 +2075,7 @@ fn report_canceled(message: &str) -> DelegationTaskReport {
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1906,6 +2095,7 @@ fn report_failed(error_code: &str, message: &str) -> DelegationTaskReport {
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -1926,6 +2116,7 @@ fn unknown_report(task_id: &str) -> DelegationTaskReport {
         assistant_name: None,
         bot: None,
         progress: None,
+        error: None,
     }
 }
 
@@ -2204,6 +2395,7 @@ mod tests {
     struct StubSessionInfo {
         known: std::collections::HashSet<i32>,
         calls: tokio::sync::Mutex<Vec<(i32, u32, Option<u32>)>>,
+        title_updates: tokio::sync::Mutex<Vec<(i32, String)>>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
@@ -2222,10 +2414,30 @@ mod tests {
                     found: true,
                     session_id,
                     title: Some(format!("session {session_id}")),
+                    title_locked: Some(false),
                     ..Default::default()
                 }
             } else {
                 SessionInfo::not_found(session_id)
+            }
+        }
+
+        async fn update_title(&self, session_id: i32, title: String) -> SessionTitleUpdateOutcome {
+            self.title_updates
+                .lock()
+                .await
+                .push((session_id, title.clone()));
+            if self.known.contains(&session_id) {
+                SessionTitleUpdateOutcome {
+                    updated: true,
+                    session_id: Some(session_id),
+                    previous_title: Some(format!("session {session_id}")),
+                    title: Some(title),
+                    title_locked: true,
+                    note: None,
+                }
+            } else {
+                SessionTitleUpdateOutcome::rejected(format!("No session matches id {session_id}."))
             }
         }
     }
@@ -2432,6 +2644,7 @@ mod tests {
                 folder_id: 7,
                 working_dir: Some("/work".into()),
                 title: Some("do x".into()),
+                overrides: Default::default(),
                 assistant: ResumeAssistant::None,
             })
         }
@@ -2836,6 +3049,7 @@ mod tests {
                 requested_working_dir: None,
                 external_handle: None,
                 assistant: None,
+                overrides: Default::default(),
                 asked: None,
             })
             .await;
@@ -2993,6 +3207,7 @@ mod tests {
                         requested_working_dir: None,
                         external_handle: None,
                         assistant: None,
+                        overrides: Default::default(),
                         asked: None,
                     })
                     .await
@@ -3099,6 +3314,7 @@ mod tests {
                 requested_working_dir: None,
                 external_handle: None,
                 assistant: None,
+                overrides: Default::default(),
                 asked: None,
             })
             .await;
@@ -3164,6 +3380,7 @@ mod tests {
                 requested_working_dir: None,
                 external_handle: None,
                 assistant: None,
+                overrides: Default::default(),
                 asked: None,
             })
             .await;
@@ -3378,6 +3595,7 @@ mod tests {
                     requested_working_dir: None,
                     external_handle: Some("h-1".into()),
                     assistant: None,
+                    overrides: Default::default(),
                     asked: None,
                 };
                 broker.handle_request(req).await
@@ -3710,6 +3928,111 @@ mod tests {
             session_info.calls.lock().await.as_slice(),
             &[(42, 15, Some(31))]
         );
+    }
+
+    #[tokio::test]
+    async fn current_session_resolves_bound_conversation_metadata_only() {
+        let session_info = Arc::new(StubSessionInfo {
+            known: std::collections::HashSet::from([1]),
+            ..Default::default()
+        });
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(tokens, session_info.clone());
+
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg = BrokerMessage::CurrentSession(BrokerCurrentSessionRequest {
+            token: "tok".into(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+
+        assert_eq!(resp.outcome["found"], true);
+        assert_eq!(resp.outcome["session_id"], 1);
+        assert_eq!(resp.outcome["title"], "session 1");
+        assert_eq!(resp.outcome["title_locked"], false);
+        assert_eq!(session_info.calls.lock().await.as_slice(), &[(1, 0, None)]);
+    }
+
+    #[tokio::test]
+    async fn set_session_title_updates_bound_conversation_and_validates() {
+        let session_info = Arc::new(StubSessionInfo {
+            known: std::collections::HashSet::from([1]),
+            ..Default::default()
+        });
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(tokens, session_info.clone());
+
+        // Valid rename updates conversation #1 with normalized single-line text.
+        let (mut client, mut server) = duplex(8 * 1024);
+        let l = listener.clone();
+        let server_task = tokio::spawn(async move {
+            l.serve_one(&mut server).await.unwrap();
+        });
+        write_frame(
+            &mut client,
+            &BrokerMessage::SetSessionTitle(BrokerSetSessionTitleRequest {
+                token: "tok".into(),
+                title: "  Refactor\n  auth flow  ".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+
+        assert_eq!(resp.outcome["updated"], true);
+        assert_eq!(resp.outcome["session_id"], 1);
+        assert_eq!(resp.outcome["previous_title"], "session 1");
+        assert_eq!(resp.outcome["title"], "Refactor auth flow");
+        assert_eq!(resp.outcome["title_locked"], true);
+        assert_eq!(
+            session_info.title_updates.lock().await.as_slice(),
+            &[(1, "Refactor auth flow".to_string())]
+        );
+
+        // Invalid token is rejected without touching the store.
+        let (mut client, mut server) = duplex(8 * 1024);
+        let l = listener.clone();
+        let server_task = tokio::spawn(async move {
+            l.serve_one(&mut server).await.unwrap();
+        });
+        write_frame(
+            &mut client,
+            &BrokerMessage::SetSessionTitle(BrokerSetSessionTitleRequest {
+                token: "wrong".into(),
+                title: "Should fail".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome["updated"], false);
+        assert_eq!(session_info.title_updates.lock().await.len(), 1);
     }
 
     /// Accepted-policy coverage (deliberate single-tenant scope): a single valid
@@ -5409,5 +5732,274 @@ mod tests {
             .unwrap()
             .iter()
             .all(|(conn, _)| conn == "parent-conn"));
+    }
+
+    // -- Explicit model / thinking selection, and get_agent_options ------------
+
+    async fn tokens_for_working_dir(dir: &str) -> Arc<TokenRegistry> {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from(dir),
+                },
+            )
+            .await;
+        tokens
+    }
+
+    fn select_option(
+        id: &str,
+        category: Option<&str>,
+        current: &str,
+        values: &[&str],
+    ) -> crate::acp::types::SessionConfigOptionInfo {
+        use crate::acp::types::{
+            SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
+            SessionConfigSelectOptionInfo,
+        };
+        SessionConfigOptionInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: None,
+            category: category.map(str::to_string),
+            kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                current_value: current.to_string(),
+                options: values
+                    .iter()
+                    .map(|v| SessionConfigSelectOptionInfo {
+                        value: v.to_string(),
+                        name: v.to_string(),
+                        description: None,
+                        reasoning_efforts: None,
+                    })
+                    .collect(),
+                groups: Vec::new(),
+            }),
+            recommended_value: None,
+        }
+    }
+
+    fn pi_snapshot(model: &str, thinking: &str) -> crate::acp::types::AgentOptionsSnapshot {
+        crate::acp::types::AgentOptionsSnapshot {
+            config_options: vec![
+                select_option("model", Some("model"), model, &["a/one", "b/two"]),
+                select_option(
+                    "thought_level",
+                    Some("thought_level"),
+                    thinking,
+                    &["low", "high"],
+                ),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// A `delegate_to_agent` call's `model` / `thinking` reach the broker as
+    /// the call's explicit selection — trimmed, and absent when blank.
+    #[tokio::test]
+    async fn a_call_forwards_its_explicit_selection() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn".into())).await;
+        mock.queue_confirm(Ok(
+            crate::acp::delegation::options::ConfigConfirmation::Applied,
+        ))
+        .await;
+        mock.queue_send(Ok(42)).await;
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/tmp").await,
+            Some(1),
+        );
+        let report = listener
+            .process(
+                make_request(json!({
+                    "agent_type": "pi",
+                    "task": "x",
+                    "model": "  b/two  ",
+                    "thinking": "   ",
+                }))
+                .await,
+            )
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.preferred_config_values["model"], "b/two");
+        // A blank thinking level selects nothing.
+        assert!(!spawn.preferred_config_values.contains_key("thought_level"));
+        assert_eq!(
+            mock.send_args.lock().await[0]
+                .link
+                .overrides
+                .model
+                .as_deref(),
+            Some("b/two")
+        );
+        assert_eq!(mock.send_args.lock().await[0].link.overrides.thinking, None);
+    }
+
+    /// `get_agent_options` over the wire: the answer is the report, and a
+    /// working directory the call did not name is the session's own.
+    #[tokio::test]
+    async fn an_agent_options_call_answers_with_the_report() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_describe(Ok((pi_snapshot("a/one", "low"), false)))
+            .await;
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/session/dir").await,
+            Some(1),
+        );
+        let outcome = listener
+            .process_agent_options(BrokerAgentOptionsRequest {
+                token: "tok".into(),
+                input: json!({"agent_type": "pi"}),
+            })
+            .await;
+        let AgentOptionsOutcome::Ok(report) = outcome else {
+            panic!("expected a report, got {outcome:?}");
+        };
+        assert_eq!(report.agent_type, AgentType::Pi);
+        assert_eq!(report.models.len(), 2);
+        assert_eq!(report.thinking.unwrap().levels, vec!["low", "high"]);
+        let describe = mock.describe_args.lock().await[0].clone();
+        assert_eq!(describe.working_dir.as_deref(), Some("/session/dir"));
+        assert!(!describe.refresh);
+    }
+
+    #[tokio::test]
+    async fn an_agent_options_call_can_name_its_directory_model_and_refresh() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_describe(Ok((pi_snapshot("b/two", "high"), true)))
+            .await;
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/session/dir").await,
+            Some(1),
+        );
+        let outcome = listener
+            .process_agent_options(BrokerAgentOptionsRequest {
+                token: "tok".into(),
+                input: json!({
+                    "agent_type": "pi",
+                    "model": "b/two",
+                    "working_dir": "/other",
+                    "refresh": true,
+                }),
+            })
+            .await;
+        let AgentOptionsOutcome::Ok(report) = outcome else {
+            panic!("expected a report, got {outcome:?}");
+        };
+        assert!(report.cached);
+        let describe = mock.describe_args.lock().await[0].clone();
+        assert_eq!(describe.working_dir.as_deref(), Some("/other"));
+        assert_eq!(describe.preferred_config_values["model"], "b/two");
+        assert!(describe.refresh);
+    }
+
+    /// An unknown token gets nothing — not even the fact that the target has
+    /// models — and no agent is started on its behalf.
+    #[tokio::test]
+    async fn an_agent_options_call_with_an_unknown_token_is_refused() {
+        let mock = Arc::new(MockSpawner::new());
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/tmp").await,
+            Some(1),
+        );
+        let outcome = listener
+            .process_agent_options(BrokerAgentOptionsRequest {
+                token: "nope".into(),
+                input: json!({"agent_type": "pi"}),
+            })
+            .await;
+        let AgentOptionsOutcome::Err { error } = outcome else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(error.code, "invalid_token");
+        assert!(mock.describe_args.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_agent_options_call_without_a_target_is_refused() {
+        let mock = Arc::new(MockSpawner::new());
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/tmp").await,
+            Some(1),
+        );
+        for input in [json!({}), json!({"agent_type": "garbage"})] {
+            let AgentOptionsOutcome::Err { error } = listener
+                .process_agent_options(BrokerAgentOptionsRequest {
+                    token: "tok".into(),
+                    input,
+                })
+                .await
+            else {
+                panic!("expected a refusal");
+            };
+            assert_eq!(error.code, "invalid_agent_type");
+        }
+        assert!(mock.describe_args.lock().await.is_empty());
+    }
+
+    /// A parent with no live conversation has nothing to delegate from, so it
+    /// has nothing to inspect either.
+    #[tokio::test]
+    async fn an_agent_options_call_without_a_parent_conversation_is_refused() {
+        let mock = Arc::new(MockSpawner::new());
+        let listener = make_listener(
+            make_broker(mock.clone()).await,
+            tokens_for_working_dir("/tmp").await,
+            None,
+        );
+        let AgentOptionsOutcome::Err { error } = listener
+            .process_agent_options(BrokerAgentOptionsRequest {
+                token: "tok".into(),
+                input: json!({"agent_type": "pi"}),
+            })
+            .await
+        else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(error.code, "parent_session_gone");
+        assert!(mock.describe_args.lock().await.is_empty());
+    }
+
+    /// The arm answers over the wire as the tagged outcome the companion
+    /// renders.
+    #[tokio::test]
+    async fn the_agent_options_arm_answers_over_the_wire() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_describe(Ok((pi_snapshot("a/one", "low"), false)))
+            .await;
+        let listener = make_listener(
+            make_broker(mock).await,
+            tokens_for_working_dir("/tmp").await,
+            Some(1),
+        );
+        let (mut client, mut server) = duplex(16 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        write_frame(
+            &mut client,
+            &BrokerMessage::AgentOptions(BrokerAgentOptionsRequest {
+                token: "tok".into(),
+                input: json!({"agent_type": "pi"}),
+            }),
+        )
+        .await
+        .unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome["status"], "ok");
+        assert_eq!(resp.outcome["models"][0]["id"], "a/one");
+        assert_eq!(resp.outcome["thinking"]["levels"], json!(["low", "high"]));
+        assert_eq!(resp.outcome["cached"], false);
     }
 }

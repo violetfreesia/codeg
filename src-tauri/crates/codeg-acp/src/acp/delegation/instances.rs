@@ -534,6 +534,7 @@ mod tests {
                     parent_conversation_id: parent,
                     parent_tool_use_id: format!("pt-{call}"),
                     delegation_call_id: call.to_string(),
+                    overrides: Default::default(),
                     assistant: None,
                     agent_instance,
                 }),

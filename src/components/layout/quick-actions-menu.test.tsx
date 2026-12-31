@@ -201,7 +201,7 @@ describe("Quick actions, in the status bar's menu", () => {
     expect(trigger).toHaveAccessibleName("Quick actions")
     const rows = topRows()
     expect(rows[0]).toBe(PA_ROW)
-    expect(rows[rows.length - 1]).toBe("Show pet")
+    expect(rows[rows.length - 1]).toBe("Welcome and setup")
     expect(screen.queryByText(/SRN|Sign in/)).toBeNull()
   })
 

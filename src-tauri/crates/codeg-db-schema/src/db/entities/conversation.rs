@@ -160,6 +160,12 @@ pub struct Model {
     /// The last turn ended in a failure, and `status` is `cancelled` for it:
     /// told apart from a turn the user stopped.
     pub turn_failed: bool,
+    /// JSON `DelegationOverrides`: the model / thinking level a
+    /// `delegate_to_agent` call EXPLICITLY selected for this child, written
+    /// once with the row and replayed when the task is resumed. `None` for
+    /// every row that named neither, and for every row from before the
+    /// column. See `m20261216_000001_conversation_delegation_overrides`.
+    pub delegation_overrides: Option<String>,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

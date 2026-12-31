@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use codeg_protocol::agent::AgentInstanceId;
 
+use crate::acp::delegation::options::ConfigConfirmation;
+use crate::acp::types::AgentOptionsSnapshot;
 use crate::models::agent::AgentType;
 
 pub use super::link::{AssistantLink, DelegationLink};
@@ -29,6 +31,22 @@ pub enum SpawnerError {
     Disconnect(String),
     #[error("cancel failed: {0}")]
     Cancel(String),
+    /// The target's options could not be read (not installed, launch failed,
+    /// the agent answered with an error).
+    #[error("agent options probe failed: {0}")]
+    Probe(String),
+    /// The target never published its options within the probe budget.
+    #[error("agent options probe timed out")]
+    ProbeTimedOut,
+    /// The target is switched off in settings.
+    #[error("{0} is disabled in settings")]
+    AgentDisabled(String),
+    /// A freshly (re)spawned child's options could not be read back.
+    #[error("config confirmation failed: {0}")]
+    Confirm(String),
+    /// The child never published its options within the confirmation budget.
+    #[error("config confirmation timed out")]
+    ConfirmTimedOut,
 }
 
 /// Result of [`ConnectionSpawner::spawn_for_resume`]: the connection now
@@ -209,6 +227,42 @@ pub trait ConnectionSpawner: Send + Sync {
     /// calling on a connection with nothing in flight is a no-op success.
     async fn cancel(&self, conn_id: &str) -> Result<(), SpawnerError>;
 
+    /// Read what `agent_type` offers — its models, its thinking levels, its
+    /// options — by starting a throwaway session, exactly as a delegation
+    /// would launch one. `preferred_config_values` are applied on that
+    /// session BEFORE the snapshot is read, so an option the agent derives
+    /// from another (per-model thinking levels) answers for the requested
+    /// selection. `refresh` skips a cached answer.
+    ///
+    /// The bool says whether the answer was already cached. A failed probe is
+    /// never cached.
+    ///
+    /// The production impl also uses this to resolve an agent's option ids
+    /// before a delegation that names a model for it — so an unknown agent
+    /// costs one probe, cached, not one per delegation.
+    async fn describe_options(
+        &self,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        refresh: bool,
+    ) -> Result<(AgentOptionsSnapshot, bool), SpawnerError>;
+
+    /// Confirm that a freshly (re)spawned child holds every value a call
+    /// EXPLICITLY selected, read off the child's own live session once it has
+    /// published its options. Waits for that, bounded — an agent that never
+    /// publishes is a failure, never a pass.
+    ///
+    /// This is the strict half of an explicit selection: the launch applies
+    /// preferences leniently (a value the agent no longer offers is skipped
+    /// with a log line), which is right for a saved preference and wrong for
+    /// "run this task on THAT model".
+    async fn confirm_config(
+        &self,
+        conn_id: &str,
+        expected: &BTreeMap<String, String>,
+    ) -> Result<ConfigConfirmation, SpawnerError>;
+
     /// Tear down the child connection. Always called after the broker has
     /// resolved (or failed) the pending call, to enforce v1's one-shot
     /// semantics.
@@ -261,6 +315,16 @@ pub mod mock {
         /// exercise a parent cancel landing in the spawn window. `None`
         /// (default) = no gate, return immediately.
         pub spawn_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        /// Queued results for `describe_options`; recorded calls land in
+        /// `describe_args`. An unqueued call fails loudly — a broker test that
+        /// reaches the probe without staging it is a test asserting the wrong
+        /// thing.
+        pub describe_results: Mutex<VecDeque<Result<(AgentOptionsSnapshot, bool), SpawnerError>>>,
+        pub describe_args: Mutex<Vec<DescribeCallArgs>>,
+        /// Queued results for `confirm_config`; recorded calls land in
+        /// `confirm_args`. An unqueued call fails loudly, as above.
+        pub confirm_results: Mutex<VecDeque<Result<ConfigConfirmation, SpawnerError>>>,
+        pub confirm_args: Mutex<Vec<ConfirmCallArgs>>,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +368,20 @@ pub mod mock {
         pub brief: Option<String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DescribeCallArgs {
+        pub agent_type: AgentType,
+        pub working_dir: Option<String>,
+        pub preferred_config_values: BTreeMap<String, String>,
+        pub refresh: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ConfirmCallArgs {
+        pub conn_id: String,
+        pub expected: BTreeMap<String, String>,
+    }
+
     impl MockSpawner {
         pub fn new() -> Self {
             Self::default()
@@ -329,6 +407,14 @@ pub mod mock {
 
         pub async fn queue_resume_spawn(&self, r: Result<ResumedSpawn, SpawnerError>) {
             self.resume_spawn_results.lock().await.push_back(r);
+        }
+
+        pub async fn queue_describe(&self, r: Result<(AgentOptionsSnapshot, bool), SpawnerError>) {
+            self.describe_results.lock().await.push_back(r);
+        }
+
+        pub async fn queue_confirm(&self, r: Result<ConfigConfirmation, SpawnerError>) {
+            self.confirm_results.lock().await.push_back(r);
         }
 
         pub async fn queue_resume_send(&self, r: Result<(), SpawnerError>) {
@@ -526,6 +612,42 @@ pub mod mock {
                 .contains(&conversation_id)
         }
 
+        async fn describe_options(
+            &self,
+            agent_type: AgentType,
+            working_dir: Option<String>,
+            preferred_config_values: BTreeMap<String, String>,
+            refresh: bool,
+        ) -> Result<(AgentOptionsSnapshot, bool), SpawnerError> {
+            self.describe_args.lock().await.push(DescribeCallArgs {
+                agent_type,
+                working_dir,
+                preferred_config_values,
+                refresh,
+            });
+            self.describe_results
+                .lock()
+                .await
+                .pop_front()
+                .unwrap_or_else(|| Err(SpawnerError::Probe("no queued describe result".into())))
+        }
+
+        async fn confirm_config(
+            &self,
+            conn_id: &str,
+            expected: &BTreeMap<String, String>,
+        ) -> Result<ConfigConfirmation, SpawnerError> {
+            self.confirm_args.lock().await.push(ConfirmCallArgs {
+                conn_id: conn_id.to_string(),
+                expected: expected.clone(),
+            });
+            self.confirm_results
+                .lock()
+                .await
+                .pop_front()
+                .unwrap_or_else(|| Err(SpawnerError::Confirm("no queued confirm result".into())))
+        }
+
         async fn cancel(&self, conn_id: &str) -> Result<(), SpawnerError> {
             self.cancels.lock().await.push(conn_id.to_string());
             Ok(())
@@ -714,6 +836,26 @@ pub mod mock {
                 self.0.cancel(conn_id).await
             }
 
+            async fn describe_options(
+                &self,
+                agent_type: AgentType,
+                working_dir: Option<String>,
+                preferred_config_values: BTreeMap<String, String>,
+                refresh: bool,
+            ) -> Result<(AgentOptionsSnapshot, bool), SpawnerError> {
+                self.0
+                    .describe_options(agent_type, working_dir, preferred_config_values, refresh)
+                    .await
+            }
+
+            async fn confirm_config(
+                &self,
+                conn_id: &str,
+                expected: &BTreeMap<String, String>,
+            ) -> Result<ConfigConfirmation, SpawnerError> {
+                self.0.confirm_config(conn_id, expected).await
+            }
+
             async fn disconnect(&self, conn_id: &str) -> Result<(), SpawnerError> {
                 self.0.disconnect(conn_id).await
             }
@@ -738,6 +880,54 @@ pub mod mock {
             let resumed = k.0.resume_spawn_args.lock().await[0].clone();
             assert_eq!(resumed.agent_type, AgentType::Codex);
             assert_eq!(resumed.external_session_id, "s1");
+        }
+
+        /// The probe and the confirmation record their calls and consume their
+        /// own queues — a broker test that reaches either without staging it
+        /// fails loudly instead of passing on a default.
+        #[tokio::test]
+        async fn mock_records_and_consumes_probe_and_confirmation() {
+            let m = MockSpawner::new();
+            let snapshot = AgentOptionsSnapshot {
+                unapplied_config_ids: vec!["model".into()],
+                ..Default::default()
+            };
+            m.queue_describe(Ok((snapshot.clone(), true))).await;
+            m.queue_confirm(Ok(ConfigConfirmation::Applied)).await;
+
+            let mut preferred = BTreeMap::new();
+            preferred.insert("model".to_string(), "b/two".to_string());
+            let (answered, cached) = m
+                .describe_options(AgentType::Pi, Some("/repo".into()), preferred.clone(), true)
+                .await
+                .unwrap();
+            assert_eq!(answered.unapplied_config_ids, snapshot.unapplied_config_ids);
+            assert!(cached);
+            let describe = m.describe_args.lock().await[0].clone();
+            assert_eq!(describe.agent_type, AgentType::Pi);
+            assert_eq!(describe.working_dir.as_deref(), Some("/repo"));
+            assert_eq!(describe.preferred_config_values, preferred);
+            assert!(describe.refresh);
+
+            let expected = BTreeMap::from([("model".to_string(), "b/two".to_string())]);
+            assert_eq!(
+                m.confirm_config("c1", &expected).await.unwrap(),
+                ConfigConfirmation::Applied
+            );
+            let confirm = m.confirm_args.lock().await[0].clone();
+            assert_eq!(confirm.conn_id, "c1");
+            assert_eq!(confirm.expected, expected);
+
+            // Nothing queued: both fail loudly.
+            assert!(matches!(
+                m.describe_options(AgentType::Pi, None, BTreeMap::new(), false)
+                    .await,
+                Err(SpawnerError::Probe(_))
+            ));
+            assert!(matches!(
+                m.confirm_config("c1", &BTreeMap::new()).await,
+                Err(SpawnerError::Confirm(_))
+            ));
         }
     }
 }

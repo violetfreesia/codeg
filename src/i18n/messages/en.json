@@ -4265,6 +4265,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Reading session {session}",
         "getSessionInfoNoId": "Reading a session",
+        "getCurrentSession": "Reading current session",
+        "setSessionTitle": "Renaming session to {title}",
+        "setSessionTitleNoTitle": "Renaming current session",
         "taskProgress": "Progress: {message}",
         "taskProgressNoMessage": "Reporting task progress",
         "taskComplete": "Task finished · {verdict}",

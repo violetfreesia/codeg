@@ -80,6 +80,14 @@ impl codeg_lib::acp::session_info::SessionInfoAccess for NoSessionInfo {
     ) -> codeg_lib::acp::session_info::SessionInfo {
         codeg_lib::acp::session_info::SessionInfo::not_found(session_id)
     }
+
+    async fn update_title(
+        &self,
+        _session_id: i32,
+        _title: String,
+    ) -> codeg_lib::acp::session_info::SessionTitleUpdateOutcome {
+        codeg_lib::acp::session_info::SessionTitleUpdateOutcome::rejected("no session info")
+    }
 }
 
 /// Task-tool stub: the e2e delegation tests never exercise the task arms.
@@ -383,4 +391,120 @@ async fn end_to_end_named_pipe_back_to_back_requests() {
 
     completer.await.unwrap();
     listener_task.abort();
+}
+
+/// `get_agent_options` over the named pipe: the new arm frames and answers
+/// exactly like the others (a regression here would be a Windows-only break
+/// of the discovery tool).
+#[tokio::test]
+async fn end_to_end_named_pipe_agent_options() {
+    use codeg_lib::acp::delegation::transport::{
+        client_agent_options_round_trip, BrokerAgentOptionsRequest,
+    };
+    use codeg_lib::acp::types::{
+        AgentOptionsSnapshot, SessionConfigKindInfo, SessionConfigOptionInfo,
+        SessionConfigSelectInfo, SessionConfigSelectOptionInfo,
+    };
+
+    let mock = Arc::new(MockSpawner::new());
+    let snapshot = AgentOptionsSnapshot {
+        config_options: vec![SessionConfigOptionInfo {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some("model".into()),
+            kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                current_value: "a/one".into(),
+                options: vec![SessionConfigSelectOptionInfo {
+                    value: "a/one".into(),
+                    name: "One".into(),
+                    description: None,
+                    reasoning_efforts: None,
+                }],
+                groups: Vec::new(),
+            }),
+            recommended_value: None,
+        }],
+        ..Default::default()
+    };
+    mock.queue_describe(Ok((snapshot, false))).await;
+
+    let broker = Arc::new(DelegationBroker::new(
+        mock.clone() as Arc<dyn ConnectionSpawner>,
+        Arc::new(AlwaysRoot) as Arc<dyn ConversationDepthLookup>,
+    ));
+    broker
+        .set_config(DelegationConfig {
+            enabled: true,
+            depth_limit: 8,
+            ..DelegationConfig::default()
+        })
+        .await;
+
+    let tokens = Arc::new(TokenRegistry::default());
+    tokens
+        .register(
+            "tok".into(),
+            TokenEntry {
+                agent_hosts_tools: false,
+                parent_connection_id: "p1".into(),
+                working_dir: PathBuf::from(r"C:\Windows\Temp"),
+            },
+        )
+        .await;
+
+    let listener = DelegationListener::new(
+        broker,
+        tokens,
+        Arc::new(FixedParent(1)) as Arc<dyn ParentSessionLookup>,
+        Arc::new(NoFeedback) as Arc<dyn codeg_lib::acp::feedback::SessionFeedbackAccess>,
+        Arc::new(NoQuestions) as Arc<dyn SessionQuestionAccess>,
+        Arc::new(NoSessionInfo) as Arc<dyn codeg_lib::acp::session_info::SessionInfoAccess>,
+        Arc::new(NoTaskTools) as Arc<dyn codeg_lib::acp::work_task_tools::WorkTaskToolAccess>,
+        Arc::new(NoAuthoring) as Arc<dyn codeg_lib::acp::chat_authoring::ChatAuthoringAccess>,
+        Arc::new(codeg_lib::acp::browser_tools::NoBrowserTabs)
+            as Arc<dyn codeg_lib::acp::browser_tools::BrowserToolAccess>,
+        Arc::new(codeg_lib::acp::computer_tools::NoComputerDesktop)
+            as Arc<dyn codeg_lib::acp::computer_tools::ComputerToolAccess>,
+        Arc::new(codeg_lib::acp::result_tool::NoResultTool),
+    );
+
+    let pipe = unique_pipe("options");
+    let pipe_for_listener = PathBuf::from(&pipe);
+    let listener_task = tokio::spawn(async move {
+        let _ = listener.run(pipe_for_listener).await;
+    });
+
+    let req = BrokerAgentOptionsRequest {
+        token: "tok".into(),
+        input: json!({ "agent_type": "pi" }),
+    };
+    let mut last_err = None;
+    let mut resp = None;
+    for _ in 0..50 {
+        match client_agent_options_round_trip(&pipe, &req).await {
+            Ok(answer) => {
+                resp = Some(answer);
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    listener_task.abort();
+    let resp = resp.unwrap_or_else(|| {
+        panic!(
+            "agent options round-trip never answered: {}",
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "unknown".into())
+        )
+    });
+
+    assert_eq!(resp.outcome["status"], "ok");
+    assert_eq!(resp.outcome["models"][0]["id"], "a/one");
+    assert_eq!(resp.outcome["defaults"]["model"], "a/one");
+    assert_eq!(resp.outcome["capabilities"]["model"], true);
 }
