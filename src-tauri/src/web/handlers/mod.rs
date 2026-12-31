@@ -61,6 +61,7 @@ pub mod project_boot;
 pub mod push;
 pub mod question;
 pub mod quick_messages;
+pub mod run_configs;
 pub mod relay;
 pub mod science;
 pub mod sources;

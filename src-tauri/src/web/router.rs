@@ -1316,6 +1316,31 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/bootstrap_folder_commands_from_package_json",
             post(handlers::folder_commands::bootstrap_folder_commands_from_package_json),
         )
+        // ─── Run configurations ───
+        .route(
+            "/run_configs_list",
+            post(handlers::run_configs::run_configs_list),
+        )
+        .route(
+            "/run_configs_create",
+            post(handlers::run_configs::run_configs_create),
+        )
+        .route(
+            "/run_configs_update",
+            post(handlers::run_configs::run_configs_update),
+        )
+        .route(
+            "/run_configs_delete",
+            post(handlers::run_configs::run_configs_delete),
+        )
+        .route(
+            "/run_configs_reorder",
+            post(handlers::run_configs::run_configs_reorder),
+        )
+        .route(
+            "/run_configs_package_scripts",
+            post(handlers::run_configs::run_configs_package_scripts),
+        )
         // ─── MCP ───
         .route("/mcp_scan_local", post(handlers::mcp::mcp_scan_local))
         .route(

@@ -39,6 +39,26 @@ pub async fn run_local_command(
     spawn_local_command(&shell, &command, folder_path, remote_host, working_dir)
 }
 
+/// Like [`run_local_command`], with extra environment variables for a run
+/// configuration. Still only reachable through the local shell transport.
+pub(crate) async fn run_local_command_with_env(
+    command: String,
+    folder_path: Option<String>,
+    remote_host: Option<String>,
+    working_dir: Option<String>,
+    env: Option<std::collections::HashMap<String, String>>,
+) -> Result<(), AppCommandError> {
+    let shell = crate::terminal::manager::resolve_shell();
+    spawn_local_command_with_env(
+        &shell,
+        &command,
+        folder_path,
+        remote_host,
+        working_dir,
+        env,
+    )
+}
+
 /// [`run_local_command`] in `shell`.
 fn spawn_local_command(
     shell: &str,
@@ -46,6 +66,17 @@ fn spawn_local_command(
     folder_path: Option<String>,
     remote_host: Option<String>,
     working_dir: Option<String>,
+) -> Result<(), AppCommandError> {
+    spawn_local_command_with_env(shell, command, folder_path, remote_host, working_dir, None)
+}
+
+fn spawn_local_command_with_env(
+    shell: &str,
+    command: &str,
+    folder_path: Option<String>,
+    remote_host: Option<String>,
+    working_dir: Option<String>,
+    env: Option<std::collections::HashMap<String, String>>,
 ) -> Result<(), AppCommandError> {
     let command = validate_local_command(command)?;
     let remote = remote_host.is_some();
@@ -67,6 +98,11 @@ fn spawn_local_command(
                 }
             }
             append_cmd_line(&mut child, line)?;
+        }
+    }
+    if let Some(env) = env {
+        for (key, value) in env {
+            child.env(key, value);
         }
     }
     child

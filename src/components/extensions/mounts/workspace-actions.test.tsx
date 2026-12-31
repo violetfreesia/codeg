@@ -84,6 +84,7 @@ vi.mock("@/hooks/use-platform", () => ({
 import b3 from "@/i18n/extensions/B3.json"
 import u3 from "@/i18n/extensions/U3.json"
 import { RightEdgeChrome } from "@/components/layout/right-edge-chrome"
+import { RUN_WIDGET_WIDTH } from "@/features/run-configs"
 import {
   createMockTransport,
   type MockTransport,
@@ -393,7 +394,9 @@ describe("ExtensionWorkspaceActions", () => {
       rightChromeClusterWidth(100, extra) + WINDOW_CAPTION_WIDTH
     )
     const cluster = container.firstElementChild as HTMLElement
-    expect(cluster.style.width).toBe(`${RIGHT_CHROME_CLUSTER + extra}px`)
+    expect(cluster.style.width).toBe(
+      `${RIGHT_CHROME_CLUSTER + extra + RUN_WIDGET_WIDTH}px`
+    )
     // The empty head still moves the window, ahead of the buttons.
     const drag = container.querySelector("[data-tauri-drag-region]")
     expect(drag).not.toBeNull()
@@ -414,7 +417,7 @@ describe("ExtensionWorkspaceActions", () => {
       </Intl>
     )
     expect((plain.container.firstElementChild as HTMLElement).style.width).toBe(
-      `${RIGHT_CHROME_CLUSTER}px`
+      `${RIGHT_CHROME_CLUSTER + RUN_WIDGET_WIDTH}px`
     )
     expect(shownKeys(plain.container)).toEqual([])
   })
@@ -511,11 +514,12 @@ describe("ExtensionWorkspaceActions", () => {
 
   it("uses only the slots that fit over an open aux panel", () => {
     // Over the aux panel the cluster may not reach past its left edge, and
-    // the panel may be drawn as narrow as its minimum (the 116 px built-in
-    // cluster on macOS, 28 px a slot).
+    // the panel may be drawn as narrow as its minimum (the 116 px chrome
+    // cluster + run widget on macOS, 28 px a slot).
     show([sentry, jira])
-    h.aux = { isOpen: true, minWidth: 200 }
-    // (200 - 116) / 28 = 3: every button.
+    const base = RIGHT_CHROME_CLUSTER + RUN_WIDGET_WIDTH
+    h.aux = { isOpen: true, minWidth: base + 3 * SLOT_WIDTH }
+    // (448 - 364) / 28 = 3: every button.
     expect(width()).toBe(3 * SLOT_WIDTH)
     const wide = render(
       <Intl>
@@ -526,7 +530,7 @@ describe("ExtensionWorkspaceActions", () => {
     wide.unmount()
 
     // One slot: one menu.
-    h.aux = { isOpen: true, minWidth: 160 }
+    h.aux = { isOpen: true, minWidth: base + SLOT_WIDTH }
     expect(width()).toBe(SLOT_WIDTH)
     const one = render(
       <Intl>
@@ -540,7 +544,7 @@ describe("ExtensionWorkspaceActions", () => {
     one.unmount()
 
     // Not even one (Windows/Linux): still one menu, one slot.
-    h.aux = { isOpen: true, minWidth: 130 }
+    h.aux = { isOpen: true, minWidth: base }
     expect(width()).toBe(SLOT_WIDTH)
     const none = render(
       <Intl>
@@ -569,9 +573,9 @@ describe("ExtensionWorkspaceActions", () => {
       menu: false,
     })
 
-    // (130 - 116) / 28 = 0 slots, as on Windows/Linux at their minimum.
+    // (364 - 364) / 28 = 0 slots, as on Windows/Linux at their minimum.
     show([sentry, jira])
-    h.aux = { isOpen: true, minWidth: 130 }
+    h.aux = { isOpen: true, minWidth: RIGHT_CHROME_CLUSTER + RUN_WIDGET_WIDTH }
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const view = render(
       <Intl>
@@ -579,12 +583,13 @@ describe("ExtensionWorkspaceActions", () => {
       </Intl>
     )
     expect(width()).toBe(SLOT_WIDTH)
-    // The one button reaches 116 + 28 - 130 = 14 px past the panel drawn at
+    // The one button reaches 364 + 28 - 364 = 28 px past the panel drawn at
     // its minimum: the middle column's corner reserves that much. Drawn wider
     // (or closed), it reaches past nothing.
-    expect(overhang(130)).toBe(14)
-    expect(overhang(140)).toBe(4)
-    expect(overhang(320)).toBe(0)
+    const base = RIGHT_CHROME_CLUSTER + RUN_WIDGET_WIDTH
+    expect(overhang(base)).toBe(28)
+    expect(overhang(base + 12)).toBe(16)
+    expect(overhang(base + 28)).toBe(0)
     expect(overhang(null)).toBe(0)
     expect(shownKeys()).toEqual([])
     await user.click(screen.getByRole("button", { name: m.actionsMenu }))
@@ -621,8 +626,8 @@ describe("ExtensionWorkspaceActions", () => {
 
     // Buttons that fit inside the minimum reach past nothing.
     show([sentry, jira])
-    h.aux = { isOpen: true, minWidth: 200 }
-    expect(overhang(200)).toBe(0)
+    h.aux = { isOpen: true, minWidth: base + 3 * SLOT_WIDTH }
+    expect(overhang(base + 3 * SLOT_WIDTH)).toBe(0)
     // Outside the workspace shell's provider: nothing.
     expect(
       renderHook(() => useExtensionWorkspaceActionsAuxOverhang()).result.current

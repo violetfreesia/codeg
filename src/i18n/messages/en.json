@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "Find in Conversation",
         "description": "Search the messages of the conversation in use and move between matches"
+      },
+      "run_configuration": {
+        "title": "Run configuration",
+        "description": "Run or rerun the active run configuration"
+      },
+      "stop_run_configuration": {
+        "title": "Stop run configuration",
+        "description": "Stop the active run configuration"
       }
     }
   },

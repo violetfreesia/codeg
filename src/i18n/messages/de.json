@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "In Konversation suchen",
         "description": "Durchsucht die Nachrichten der aktuellen Konversation und springt von Treffer zu Treffer"
+      },
+      "run_configuration": {
+        "title": "Ausführungskonfiguration",
+        "description": "Die aktive Ausführungskonfiguration ausführen oder erneut ausführen"
+      },
+      "stop_run_configuration": {
+        "title": "Ausführungskonfiguration stoppen",
+        "description": "Die aktive Ausführungskonfiguration stoppen"
       }
     }
   },

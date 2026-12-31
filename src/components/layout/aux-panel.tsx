@@ -45,6 +45,7 @@ import {
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
+import { useRunWidgetWidth } from "@/features/run-configs"
 import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
 import { cn } from "@/lib/utils"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
@@ -310,11 +311,10 @@ export function AuxPanel({
   // RIGHT end. The strip keeps exactly that much blank, so the title truncates
   // before it can run underneath.
   const winLinuxControls = isDesktop() && (isWindows || isLinux)
-  const rightReserve = rightChromeReserve(
-    winLinuxControls,
-    zoomLevel,
-    extensionActionsWidth
-  )
+  const runWidgetWidth = useRunWidgetWidth()
+  const rightReserve =
+    rightChromeReserve(winLinuxControls, zoomLevel, extensionActionsWidth) +
+    runWidgetWidth
 
   const tabLabel = useCallback(
     (tab: AuxTabKey) => {

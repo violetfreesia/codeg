@@ -632,6 +632,14 @@
       "find_in_conversation": {
         "title": "会話内を検索",
         "description": "開いている会話のメッセージを検索し、一致した箇所へ順に移動します"
+      },
+      "run_configuration": {
+        "title": "実行構成",
+        "description": "選択中の実行構成を実行または再実行します"
+      },
+      "stop_run_configuration": {
+        "title": "実行構成を停止",
+        "description": "選択中の実行構成を停止します"
       }
     }
   },

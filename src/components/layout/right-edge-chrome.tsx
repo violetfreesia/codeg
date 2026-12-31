@@ -10,6 +10,7 @@ import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { WorkbenchRouteChromeActions } from "@/components/workbench/workbench-content"
+import { RunWidget, useRunWidgetWidth } from "@/features/run-configs"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
@@ -37,6 +38,7 @@ import { useExtensionPageActionsWidth } from "@/components/extensions/page-actio
 export function RightEdgeChrome() {
   const tTitleBar = useTranslations("Folder.folderTitleBar")
   const { activeFolder } = useActiveFolder()
+  const runWidgetWidth = useRunWidgetWidth()
   const isChatMode = useIsActiveChatMode()
   // Full-page workbench routes (tasks / automations) overlay the workspace the
   // terminal and aux panel live in — toggling them there is invisible, so the
@@ -68,11 +70,17 @@ export function RightEdgeChrome() {
     <div
       className="flex h-full items-center"
       style={{
-        width: rightChromeClusterWidth(zoomLevel, extraWidth),
+        width: rightChromeClusterWidth(zoomLevel, extraWidth) + runWidgetWidth,
       }}
     >
       {/* Empty head is a window-drag region; buttons stay flush right. */}
       <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+      {isConversations && activeFolder ? (
+        <div className="flex shrink-0 items-center pr-1">
+          <RunWidget />
+          <span aria-hidden className="mx-1 h-3 w-px shrink-0 bg-border/70" />
+        </div>
+      ) : null}
       <div className="flex items-center gap-1 pr-3">
         {/* Extension workspace actions (plan §8.5); nothing while extensions
             are off. */}
