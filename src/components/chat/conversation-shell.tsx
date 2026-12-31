@@ -28,11 +28,9 @@ import {
   RequestCard,
   type RequestAnswerer,
 } from "@/components/chat/connection-blocking-prompts"
-import { isTrustRequest } from "@/components/chat/trust-card"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import type { AgentRequest } from "@/lib/agent-contract"
 import { blockingPrompts } from "@/lib/blocking-prompts"
-import { isFreeTextQuestion } from "@/lib/permission-request"
 
 interface ConversationShellProps {
   status: ConnectionStatus | null
@@ -251,12 +249,6 @@ export function ConversationShell({
     [requests, requestConversationId]
   )
   const respond = onRespondRequest ?? noAnswerer
-  const trustPermission = Boolean(
-    prompts?.permission && isTrustRequest(prompts.permission)
-  )
-  const freeTextQuestion =
-    prompts?.question?.type === "question" &&
-    isFreeTextQuestion(prompts.question)
   const card = (request: AgentRequest, queued = 0) => (
     <RequestCard
       key={request.request_id}
@@ -280,7 +272,7 @@ export function ConversationShell({
         // In a short split row, scroll the permission card before it
         // pushes the composer below the divider.
         prompts?.permission &&
-          "[.stacked-ask_&>[data-decor-part=notice]]:max-h-1/2 [.stacked-ask_&>[data-decor-part=notice]]:overflow-y-auto",
+          "[.stacked-ask_&_[data-decor-part=notice]]:max-h-1/2 [.stacked-ask_&_[data-decor-part=notice]]:overflow-y-auto",
         resizableWidth && "@container/chat-shell"
       )}
       style={resizableWidth ? chatGutterStyle : undefined}
@@ -307,31 +299,20 @@ export function ConversationShell({
         {resizableWidth && <ChatWidthHandles />}
       </div>
 
-      {/* Below the transcript, so outside its image scope: a request or a
-          plan names local images the way a reply does, against the same
-          folder. */}
-      {prompts?.permission && trustPermission && (
-        <MarkdownImageProvider rootPath={defaultPath ?? null}>
-          {card(prompts.permission, prompts.queued)}
-        </MarkdownImageProvider>
-      )}
-
-      {prompts?.question && freeTextQuestion && card(prompts.question)}
-
-      {/* Composer dock. The approval, question, plan and form cards sit in
-          normal flow just above the feedback list and input so they shrink the
-          message list instead of covering it, while staying aligned to the
+      {/* Composer dock. All approval, trust, question, plan and form cards sit
+          in normal flow just above the feedback list and input so they shrink
+          the message list instead of covering it, while staying aligned to the
           input width. Each is keyed on its request, so a new request always
           mounts a fresh card (in-flight state, feedback). */}
       <div>
-        {prompts?.permission && !trustPermission && (
+        {prompts?.permission && (
           <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
             <MarkdownImageProvider rootPath={defaultPath ?? null}>
               {card(prompts.permission, prompts.queued)}
             </MarkdownImageProvider>
           </div>
         )}
-        {prompts?.question && !freeTextQuestion && (
+        {prompts?.question && (
           <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
             {card(prompts.question)}
           </div>

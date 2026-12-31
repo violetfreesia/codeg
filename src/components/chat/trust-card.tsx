@@ -122,7 +122,7 @@ export function TrustCard({
       className={
         embedded
           ? "px-2 pt-1 pb-2"
-          : "mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
+          : "mb-2 w-full rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
       }
     >
       <div

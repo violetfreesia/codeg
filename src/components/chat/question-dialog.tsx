@@ -92,7 +92,7 @@ export function QuestionDialog({ request, onRespond }: QuestionDialogProps) {
       role="group"
       aria-label={t("title")}
       data-decor-part="notice"
-      className="mx-4 mb-3 rounded-xl border border-blue-500/30 bg-card/95 p-3 shadow-sm"
+      className="mb-2 w-full rounded-xl border border-blue-500/30 bg-card/95 p-3 shadow-sm"
     >
       <div className="flex items-center gap-1.5 text-sm font-medium">
         <MessageCircleQuestion className="h-4 w-4 shrink-0 text-blue-500" />

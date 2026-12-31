@@ -105,7 +105,7 @@ export function PlanApprovalCard({
       role="group"
       aria-label={t("title")}
       className={cn(
-        "w-full rounded-lg border border-border/60 bg-card/60",
+        "mb-2 w-full rounded-lg border border-border/60 bg-card/60",
         collapse.collapsed ? "px-4 py-2.5" : "space-y-3 p-4"
       )}
     >
@@ -241,7 +241,7 @@ export function PlanRequestCard({
       role="group"
       aria-label={t("title")}
       className={cn(
-        "w-full rounded-lg border border-border/60 bg-card/60",
+        "mb-2 w-full rounded-lg border border-border/60 bg-card/60",
         collapse.collapsed ? "px-4 py-2.5" : "space-y-3 p-4"
       )}
     >
