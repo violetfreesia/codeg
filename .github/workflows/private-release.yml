@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version_override:
-        description: "Optional explicit version (e.g. 0.60.0-p.1). Leave empty to auto-increment."
+        description: "Optional explicit version (e.g. 0.62.0-p.1). Leave empty to auto-increment."
         required: false
         type: string
 
@@ -35,6 +35,7 @@ jobs:
       release_id: ${{ steps.release.outputs.release_id }}
       release_body: ${{ steps.release.outputs.release_body }}
       speech_key: ${{ steps.speech_key.outputs.key }}
+      workspace_crates_key: ${{ steps.workspace_crates_key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +47,15 @@ jobs:
           set -euo pipefail
           key="$(node src-tauri/scripts/build-speech.mjs --cache-key)"
           test -n "$key"
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - id: workspace_crates_key
+        name: Hash workspace crates and lockfile
+        run: |
+          set -euo pipefail
+          # Changes under crates/ or apps/ refresh the cached workspace rlibs;
+          # frontend-only or root-crate-only edits keep exact cache hits.
+          key="$(git rev-parse HEAD:src-tauri/crates HEAD:src-tauri/apps HEAD:src-tauri/Cargo.lock | sha256sum | cut -c1-16)"
           echo "key=${key}" >> "$GITHUB_OUTPUT"
 
       - id: meta
@@ -195,27 +205,92 @@ jobs:
             core.setOutput("release_id", String(release.id));
             core.setOutput("release_body", releaseBody);
 
-  build-tauri:
+  build-frontend:
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    name: Build Frontend
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp frontend version
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const json = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            json.version = process.env.RELEASE_VERSION;
+            fs.writeFileSync("package.json", JSON.stringify(json, null, 2) + "\n");
+          '
+
+      - name: Build static frontend (out/)
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: pnpm build
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-out
+          path: out
+          retention-days: 1
+
+  build-tauri:
+    needs:
+      - prepare
+      - build-frontend
     if: needs.prepare.outputs.should_release == 'true'
     name: Build ${{ matrix.name }}
     permissions:
       contents: write
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: "macOS arm64"
-            runner: "macos-26-intel"
+            runner: "macos-latest"
             target: "aarch64-apple-darwin"
+            cargo_jobs: "2"
           - name: "Windows x64"
             runner: "windows-2022"
             target: "x86_64-pc-windows-msvc"
+            cargo_jobs: "4"
     runs-on: ${{ matrix.runner }}
+    env:
+      # Opt-level 2 + 32 codegen units + no debuginfo significantly lowers
+      # rustc peak memory and compile time so Apple Silicon's 7.5 GB runner
+      # avoids heavy swapping while keeping runtime performance snappy.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Download prebuilt frontend (out/)
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-out
+          path: out
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -237,7 +312,11 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
-          shared-key: private-${{ matrix.target }}
+          shared-key: private-v2-${{ matrix.target }}
+          key: ${{ needs.prepare.outputs.workspace_crates_key }}
+          env-vars: CARGO_PROFILE_RELEASE_OPT_LEVEL CARGO_PROFILE_RELEASE_CODEGEN_UNITS CARGO_PROFILE_RELEASE_DEBUG
+          cache-workspace-crates: true
+          cache-on-failure: true
 
       # Speech engine is built in the same runner (and cached by source hash),
       # avoiding a second macOS queue wait and preventing one OS from blocking
@@ -286,10 +365,10 @@ jobs:
           path: dist/codeg-speech
           key: codeg-speech-${{ matrix.target }}-${{ needs.prepare.outputs.speech_key }}
 
-      - name: Install frontend dependencies
+      - name: Install frontend dependencies (for Tauri CLI)
         run: pnpm install --frozen-lockfile
 
-      - name: Stamp dynamic release version
+      - name: Stamp dynamic release version and skip duplicate frontend build
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -298,20 +377,30 @@ jobs:
             const fs = require("fs");
             const ver = process.env.RELEASE_VERSION;
 
-            for (const file of ["package.json", "src-tauri/tauri.conf.json"]) {
-              const json = JSON.parse(fs.readFileSync(file, "utf8"));
-              json.version = ver;
-              fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
-            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = ver;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
 
+            const tauriConf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            tauriConf.version = ver;
+            // out/ was built once in build-frontend and sidecars are staged in
+            // the step below, so skip running `pnpm build && prepare-sidecars` again.
+            if (tauriConf.build) {
+              tauriConf.build.beforeBuildCommand = "";
+            }
+            fs.writeFileSync("src-tauri/tauri.conf.json", JSON.stringify(tauriConf, null, 2) + "\n");
+
+            // Stamp ONLY the root [package] version instead of [workspace.package].version.
+            // Keeping the base version on [workspace.package] preserves Cargo fingerprints
+            // across all 14+ workspace sub-crates and sidecars between private -p.N builds.
             const cargoPath = "src-tauri/Cargo.toml";
             const cargo = fs.readFileSync(cargoPath, "utf8");
             const updated = cargo.replace(
-              /(\[workspace\.package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/,
-              `$1${ver}$2`
+              /(\[package\][\s\S]*?\n)(?:version\.workspace\s*=\s*true|version\s*=\s*"[^"]+")/,
+              `$1version = "${ver}"`
             );
             if (updated === cargo) {
-              throw new Error("Failed to update [workspace.package].version in src-tauri/Cargo.toml");
+              throw new Error("Failed to update [package].version in src-tauri/Cargo.toml");
             }
             fs.writeFileSync(cargoPath, updated);
           '
@@ -411,7 +500,6 @@ jobs:
         uses: tauri-apps/tauri-action@v0.6.1
         env:
           CODEG_SKIP_SIDECAR: "1"
-          NODE_OPTIONS: --max-old-space-size=4096
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
