@@ -5138,6 +5138,8 @@
       "userPromptSentDesc": "當你傳送訊息時——通知中會包含訊息內容",
       "topLevelOnly": "僅頂層對話",
       "topLevelOnlyDesc": "委派出來的子對話不再推送「對話完成」和「代理錯誤」，結果由發起委派的智慧代理在它完成時一併回報。子對話的權限請求和提問照常通知，因為智慧代理在等你處理。對頻道和 Webhook 都生效。",
+      "onlyWhenLocked": "僅鎖定螢幕時推送",
+      "onlyWhenLockedDesc": "電腦未鎖定螢幕時不向聊天頻道推送桌面事件通知；鎖定螢幕後正常推送。不影響從聊天頻道主動發起的指令/對話回覆、排程報告與 Webhook。",
       "saved": "事件篩選已更新。",
       "saveFailed": "儲存事件篩選失敗。",
       "loadFailed": "載入設定失敗。",

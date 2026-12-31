@@ -38,6 +38,7 @@ pub const PORTABLE_PREFERENCE_KEYS: &[&str] = &[
     "chat_message_language",
     "chat_event_filter",
     "chat_event_top_level_only",
+    "chat_event_only_when_locked",
 ];
 
 /// Keys whose presence in a snapshot would leak a credential or clobber

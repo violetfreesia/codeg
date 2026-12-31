@@ -427,6 +427,35 @@ pub async fn set_chat_event_top_level_only_core(
     Ok(())
 }
 
+/// Whether passive IM channel event pushes are suppressed while the host
+/// desktop screen is unlocked. Off by default.
+pub async fn get_chat_event_only_when_locked_core(
+    db: &AppDatabase,
+) -> Result<bool, AppCommandError> {
+    let val = crate::db::service::app_metadata_service::get_value(
+        &db.conn,
+        crate::chat_channel::event_subscriber::EVENT_ONLY_WHEN_LOCKED_KEY,
+    )
+    .await
+    .map_err(AppCommandError::from)?;
+    Ok(val.as_deref() == Some("true"))
+}
+
+pub async fn set_chat_event_only_when_locked_core(
+    db: &AppDatabase,
+    enabled: bool,
+) -> Result<(), AppCommandError> {
+    crate::db::service::app_metadata_service::upsert_value(
+        &db.conn,
+        crate::chat_channel::event_subscriber::EVENT_ONLY_WHEN_LOCKED_KEY,
+        if enabled { "true" } else { "false" },
+    )
+    .await
+    .map_err(AppCommandError::from)?;
+    crate::chat_channel::event_subscriber::bump_event_config_epoch();
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // WeChat QR code auth
 // ---------------------------------------------------------------------------
@@ -702,6 +731,23 @@ pub async fn set_chat_event_top_level_only(
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
+pub async fn get_chat_event_only_when_locked(
+    db: tauri::State<'_, AppDatabase>,
+) -> Result<bool, AppCommandError> {
+    get_chat_event_only_when_locked_core(&db).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn set_chat_event_only_when_locked(
+    db: tauri::State<'_, AppDatabase>,
+    enabled: bool,
+) -> Result<(), AppCommandError> {
+    set_chat_event_only_when_locked_core(&db, enabled).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
 pub async fn get_chat_message_language(
     db: tauri::State<'_, AppDatabase>,
 ) -> Result<String, AppCommandError> {
@@ -881,6 +927,28 @@ mod tests {
             .await
             .expect("set off");
         assert!(!get_chat_event_top_level_only_core(&db)
+            .await
+            .expect("get off"));
+    }
+
+    #[tokio::test]
+    async fn chat_event_only_when_locked_defaults_off_and_roundtrips() {
+        let db = fresh_in_memory_db().await;
+        assert!(!get_chat_event_only_when_locked_core(&db)
+            .await
+            .expect("get"));
+
+        set_chat_event_only_when_locked_core(&db, true)
+            .await
+            .expect("set on");
+        assert!(get_chat_event_only_when_locked_core(&db)
+            .await
+            .expect("get on"));
+
+        set_chat_event_only_when_locked_core(&db, false)
+            .await
+            .expect("set off");
+        assert!(!get_chat_event_only_when_locked_core(&db)
             .await
             .expect("get off"));
     }

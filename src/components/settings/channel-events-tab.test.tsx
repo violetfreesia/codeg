@@ -9,6 +9,8 @@ vi.mock("@/lib/api", () => ({
   setChatEventWebhooks: vi.fn(),
   getChatEventTopLevelOnly: vi.fn(),
   setChatEventTopLevelOnly: vi.fn(),
+  getChatEventOnlyWhenLocked: vi.fn(),
+  setChatEventOnlyWhenLocked: vi.fn(),
 }))
 
 vi.mock("sonner", () => ({
@@ -22,9 +24,11 @@ import { ChannelEventsTab, isValidWebhookUrl } from "./channel-events-tab"
 import enMessages from "@/i18n/messages/en.json"
 import {
   getChatEventFilter,
+  getChatEventOnlyWhenLocked,
   getChatEventTopLevelOnly,
   getChatEventWebhooks,
   setChatEventFilter,
+  setChatEventOnlyWhenLocked,
   setChatEventTopLevelOnly,
   setChatEventWebhooks,
 } from "@/lib/api"
@@ -37,6 +41,8 @@ const mockGetWebhooks = vi.mocked(getChatEventWebhooks)
 const mockSetWebhooks = vi.mocked(setChatEventWebhooks)
 const mockGetTopLevelOnly = vi.mocked(getChatEventTopLevelOnly)
 const mockSetTopLevelOnly = vi.mocked(setChatEventTopLevelOnly)
+const mockGetOnlyWhenLocked = vi.mocked(getChatEventOnlyWhenLocked)
+const mockSetOnlyWhenLocked = vi.mocked(setChatEventOnlyWhenLocked)
 
 function renderTab() {
   return render(
@@ -58,6 +64,8 @@ beforeEach(() => {
   mockSetWebhooks.mockResolvedValue(undefined)
   mockGetTopLevelOnly.mockResolvedValue(false)
   mockSetTopLevelOnly.mockResolvedValue(undefined)
+  mockGetOnlyWhenLocked.mockResolvedValue(false)
+  mockSetOnlyWhenLocked.mockResolvedValue(undefined)
 })
 
 describe("ChannelEventsTab event filter (opt-in user_prompt_sent)", () => {
@@ -140,6 +148,38 @@ describe("ChannelEventsTab top-level sessions only", () => {
     renderTab()
     const toggle = await screen.findByRole("switch", {
       name: "Top-level sessions only",
+    })
+
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(toggle).not.toBeChecked()
+  })
+})
+
+describe("ChannelEventsTab only when screen is locked", () => {
+  it("reflects the stored setting and persists a toggle", async () => {
+    mockGetOnlyWhenLocked.mockResolvedValue(true)
+    renderTab()
+    const toggle = await screen.findByRole("switch", {
+      name: "Only push when screen is locked",
+    })
+    expect(toggle).toBeChecked()
+
+    fireEvent.click(toggle)
+
+    await waitFor(() =>
+      expect(mockSetOnlyWhenLocked).toHaveBeenCalledWith(false)
+    )
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(mockSetFilter).not.toHaveBeenCalled()
+  })
+
+  it("keeps the switch unchanged when the save fails", async () => {
+    mockSetOnlyWhenLocked.mockRejectedValue(new Error("boom"))
+    renderTab()
+    const toggle = await screen.findByRole("switch", {
+      name: "Only push when screen is locked",
     })
 
     fireEvent.click(toggle)

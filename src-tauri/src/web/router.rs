@@ -2344,6 +2344,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::chat_channel::set_chat_event_top_level_only),
         )
         .route(
+            "/get_chat_event_only_when_locked",
+            post(handlers::chat_channel::get_chat_event_only_when_locked),
+        )
+        .route(
+            "/set_chat_event_only_when_locked",
+            post(handlers::chat_channel::set_chat_event_only_when_locked),
+        )
+        .route(
             "/get_chat_message_language",
             post(handlers::chat_channel::get_chat_message_language),
         )

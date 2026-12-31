@@ -5138,6 +5138,8 @@
       "userPromptSentDesc": "Wenn du eine Nachricht sendest – der Nachrichtentext ist in der Benachrichtigung enthalten",
       "topLevelOnly": "Nur Hauptsitzungen",
       "topLevelOnlyDesc": "Per Delegation gestartete Untersitzungen senden weder „Runde abgeschlossen“ noch „Agentenfehler“; der delegierende Agent meldet ihr Ergebnis, wenn er fertig ist. Ihre Berechtigungsanfragen und Fragen werden weiter gemeldet, weil der Agent auf dich wartet. Gilt für Kanäle und Webhooks.",
+      "onlyWhenLocked": "Nur bei gesperrtem Bildschirm senden",
+      "onlyWhenLockedDesc": "Unterdrückt Ereignisbenachrichtigungen an Chat-Kanäle, solange der Desktop entsperrt ist, und sendet sie normal, sobald der Bildschirm gesperrt ist. Antworten auf Befehle/Sitzungen aus Chat-Kanälen, geplante Berichte und Webhooks bleiben unberührt.",
       "saved": "Ereignisfilter aktualisiert.",
       "saveFailed": "Fehler beim Speichern des Ereignisfilters.",
       "loadFailed": "Einstellungen konnten nicht geladen werden.",

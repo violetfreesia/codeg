@@ -1006,6 +1006,8 @@ mod group_23 {
         crate::commands::chat_channel::set_chat_event_webhooks,
         crate::commands::chat_channel::get_chat_event_top_level_only,
         crate::commands::chat_channel::set_chat_event_top_level_only,
+        crate::commands::chat_channel::get_chat_event_only_when_locked,
+        crate::commands::chat_channel::set_chat_event_only_when_locked,
         crate::commands::chat_channel::get_chat_message_language,
         crate::commands::chat_channel::set_chat_message_language,
         crate::commands::chat_channel::weixin_get_qrcode,

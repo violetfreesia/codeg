@@ -30,9 +30,11 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   getChatEventFilter,
+  getChatEventOnlyWhenLocked,
   getChatEventTopLevelOnly,
   getChatEventWebhooks,
   setChatEventFilter,
+  setChatEventOnlyWhenLocked,
   setChatEventTopLevelOnly,
   setChatEventWebhooks,
 } from "@/lib/api"
@@ -192,6 +194,7 @@ export function ChannelEventsTab() {
   )
   const [webhooks, setWebhooks] = useState<WebhookConfig[]>([])
   const [topLevelOnly, setTopLevelOnly] = useState(false)
+  const [onlyWhenLocked, setOnlyWhenLocked] = useState(false)
   const [loading, setLoading] = useState(true)
   // True when the initial config fetch failed. We then refuse to render the
   // controls and surface a retry instead — saving from the still-default state
@@ -222,11 +225,13 @@ export function ChannelEventsTab() {
       getChatEventFilter(),
       getChatEventWebhooks(),
       getChatEventTopLevelOnly(),
+      getChatEventOnlyWhenLocked(),
     ])
-      .then(([filter, hooks, topLevel]) => {
+      .then(([filter, hooks, topLevel, lockedOnly]) => {
         setEnabledEvents(parseFilter(filter))
         setWebhooks(hooks)
         setTopLevelOnly(topLevel)
+        setOnlyWhenLocked(lockedOnly)
         setLoadError(false)
       })
       .catch(() => setLoadError(true))
@@ -274,6 +279,22 @@ export function ChannelEventsTab() {
       try {
         await setChatEventTopLevelOnly(checked)
         setTopLevelOnly(checked)
+        toast.success(t("saved"))
+      } catch {
+        toast.error(t("saveFailed"))
+      } finally {
+        setSaving(false)
+      }
+    },
+    [t]
+  )
+
+  const handleOnlyWhenLocked = useCallback(
+    async (checked: boolean) => {
+      setSaving(true)
+      try {
+        await setChatEventOnlyWhenLocked(checked)
+        setOnlyWhenLocked(checked)
         toast.success(t("saved"))
       } catch {
         toast.error(t("saveFailed"))
@@ -416,19 +437,36 @@ export function ChannelEventsTab() {
         ))}
       </section>
 
-      <div className="flex items-center justify-between gap-4 rounded-lg border bg-card px-4 py-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium">{t("topLevelOnly")}</div>
-          <div className="text-xs text-muted-foreground">
-            {t("topLevelOnlyDesc")}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-4 rounded-lg border bg-card px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium">{t("topLevelOnly")}</div>
+            <div className="text-xs text-muted-foreground">
+              {t("topLevelOnlyDesc")}
+            </div>
           </div>
+          <Switch
+            checked={topLevelOnly}
+            disabled={saving}
+            aria-label={t("topLevelOnly")}
+            onCheckedChange={handleTopLevelOnly}
+          />
         </div>
-        <Switch
-          checked={topLevelOnly}
-          disabled={saving}
-          aria-label={t("topLevelOnly")}
-          onCheckedChange={handleTopLevelOnly}
-        />
+
+        <div className="flex items-center justify-between gap-4 rounded-lg border bg-card px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium">{t("onlyWhenLocked")}</div>
+            <div className="text-xs text-muted-foreground">
+              {t("onlyWhenLockedDesc")}
+            </div>
+          </div>
+          <Switch
+            checked={onlyWhenLocked}
+            disabled={saving}
+            aria-label={t("onlyWhenLocked")}
+            onCheckedChange={handleOnlyWhenLocked}
+          />
+        </div>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">

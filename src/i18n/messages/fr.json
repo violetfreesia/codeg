@@ -5138,6 +5138,8 @@
       "userPromptSentDesc": "Lorsque vous envoyez un message (le texte du message est inclus dans la notification)",
       "topLevelOnly": "Sessions principales uniquement",
       "topLevelOnlyDesc": "Les sous-sessions lancées par délégation n'envoient ni « Tour terminé » ni « Erreur de l'agent » ; l'agent qui a délégué rend compte du résultat quand il a fini. Leurs demandes d'autorisation et questions restent notifiées, car l'agent vous attend. S'applique aux canaux et aux webhooks.",
+      "onlyWhenLocked": "Notifier uniquement lorsque l'écran est verrouillé",
+      "onlyWhenLockedDesc": "Suspend les notifications d'événements vers les canaux de discussion tant que le bureau est déverrouillé et les envoie normalement une fois l'écran verrouillé. Les réponses aux commandes ou sessions lancées depuis un canal, les rapports planifiés et les webhooks ne sont pas affectés.",
       "saved": "Filtre d'événements mis à jour.",
       "saveFailed": "Échec de l'enregistrement du filtre d'événements.",
       "loadFailed": "Échec du chargement des paramètres.",

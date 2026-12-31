@@ -5138,6 +5138,8 @@
       "userPromptSentDesc": "Cuando envías un mensaje (el texto del mensaje se incluye en la notificación)",
       "topLevelOnly": "Solo sesiones principales",
       "topLevelOnlyDesc": "Las subsesiones iniciadas por delegación no envían Turno completado ni Error del agente; el agente que delegó informa del resultado al terminar. Sus solicitudes de permiso y preguntas siguen notificándose, porque el agente te está esperando. Se aplica a canales y webhooks.",
+      "onlyWhenLocked": "Enviar solo con la pantalla bloqueada",
+      "onlyWhenLockedDesc": "Omite las notificaciones de eventos a los canales de chat mientras el escritorio está desbloqueado y las envía con normalidad al bloquear la pantalla. No afecta a las respuestas de comandos o sesiones iniciadas desde canales de chat, ni a los informes programados ni a los webhooks.",
       "saved": "Filtro de eventos actualizado.",
       "saveFailed": "Error al guardar el filtro de eventos.",
       "loadFailed": "No se pudo cargar la configuración.",

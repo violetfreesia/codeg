@@ -54,6 +54,10 @@ const EVENT_WEBHOOKS_KEY: &str = "chat_event_webhooks";
 /// `"true"` when only top-level sessions may send `SUB_SESSION_QUIET_EVENTS`.
 /// Absent (or anything else) means sub-sessions notify like any session.
 pub const EVENT_TOP_LEVEL_ONLY_KEY: &str = "chat_event_top_level_only";
+/// `"true"` when passive IM channel event pushes are suppressed unless the
+/// host desktop is screen-locked. Does not affect webhooks, scheduled reports,
+/// or interactive replies to commands/sessions initiated from IM channels.
+pub const EVENT_ONLY_WHEN_LOCKED_KEY: &str = "chat_event_only_when_locked";
 
 /// Bumped whenever the Events-tab config (event filter, webhooks, message
 /// language) is written. The subscriber's config cache compares this against
@@ -99,6 +103,9 @@ struct EventConfigCache {
     /// Drop `SUB_SESSION_QUIET_EVENTS` from delegation sub-sessions, for IM
     /// channels and webhooks alike. A failed read keeps the prior value.
     top_level_only: bool,
+    /// Suppress IM channel event pushes while the host desktop is unlocked.
+    /// Webhooks are unaffected. A failed read keeps the prior value.
+    only_when_locked: bool,
     /// `None` until the first clean refresh, which is what forces one.
     ///
     /// This used to be a plain `Instant` seeded with
@@ -126,6 +133,7 @@ impl EventConfigCache {
             enabled_channels: Vec::new(),
             webhooks: Vec::new(),
             top_level_only: false,
+            only_when_locked: false,
             // Force refresh on first use
             last_refresh: None,
             last_epoch: 0,
@@ -220,6 +228,9 @@ impl EventConfigCache {
         // A DB error keeps the prior value and retries on the next refresh.
         if let Ok(value) = app_metadata_service::get_value(db, EVENT_TOP_LEVEL_ONLY_KEY).await {
             self.top_level_only = value.as_deref() == Some("true");
+        }
+        if let Ok(value) = app_metadata_service::get_value(db, EVENT_ONLY_WHEN_LOCKED_KEY).await {
+            self.only_when_locked = value.as_deref() == Some("true");
         }
 
         if let Ok(channels) = chat_channel_service::list_enabled(db).await {
@@ -494,6 +505,32 @@ async fn process_envelope(
     webhook_client: &reqwest::Client,
     directory: &ConnectionDirectory,
 ) {
+    process_envelope_with_screen_lock(
+        envelope,
+        bridge,
+        manager,
+        db_conn,
+        config,
+        last_push,
+        webhook_client,
+        directory,
+        super::screen_lock::is_screen_locked,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_envelope_with_screen_lock(
+    envelope: &EventEnvelope,
+    bridge: &Arc<Mutex<SessionBridge>>,
+    manager: &ChatChannelManager,
+    db_conn: &DatabaseConnection,
+    config: &EventConfigCache,
+    last_push: &mut HashMap<(i32, String), Instant>,
+    webhook_client: &reqwest::Client,
+    directory: &ConnectionDirectory,
+    is_screen_locked: impl FnOnce() -> bool,
+) {
     let Some((event_type, msg)) = parse_acp_event(&envelope.payload, config.lang) else {
         return;
     };
@@ -572,6 +609,14 @@ async fn process_envelope(
             config.webhooks.clone(),
             payload,
         );
+    }
+
+    // "Only push when screen is locked": skip IM channel pushes (and desktop
+    // permission card tracking) while the user is actively at an unlocked
+    // desktop. Webhooks above, scheduled reports, and IM-initiated replies are
+    // intentionally unaffected.
+    if config.only_when_locked && !is_screen_locked() {
+        return;
     }
 
     // Some events bypass the per-(channel, event) debounce. That debounce
@@ -989,6 +1034,7 @@ mod permission_push_tests {
             }],
             webhooks: Vec::new(),
             top_level_only: false,
+            only_when_locked: false,
             last_refresh: Some(Instant::now()),
             last_epoch: 0,
         }
@@ -3201,5 +3247,133 @@ mod permission_push_tests {
                 .is_none(),
             "Disconnected must clear pending desktop permissions for that connection"
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_reads_the_only_when_locked_setting() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let mut config = EventConfigCache::new();
+        config.refresh_with_epoch(&db.conn, 1).await;
+        assert!(!config.only_when_locked, "absent means off");
+
+        app_metadata_service::upsert_value(&db.conn, EVENT_ONLY_WHEN_LOCKED_KEY, "true")
+            .await
+            .unwrap();
+        config.refresh_with_epoch(&db.conn, 2).await;
+        assert!(config.only_when_locked);
+
+        app_metadata_service::upsert_value(&db.conn, EVENT_ONLY_WHEN_LOCKED_KEY, "false")
+            .await
+            .unwrap();
+        config.refresh_with_epoch(&db.conn, 3).await;
+        assert!(!config.only_when_locked);
+    }
+
+    #[tokio::test]
+    async fn only_when_locked_suppresses_im_push_and_permission_when_unlocked_but_keeps_webhooks() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let webhook_task = tokio::spawn(async move { accept_request(&listener).await });
+
+        let mut config = config_all_on(7);
+        config.only_when_locked = true;
+        config.webhooks = vec![format!("http://{addr}/hook")];
+        let mut last_push = HashMap::new();
+        let directory = ConnectionDirectory::default();
+        let client = test_client();
+
+        process_envelope_with_screen_lock(
+            &permission_envelope("desktop-conn"),
+            &bridge,
+            &chat,
+            &db.conn,
+            &config,
+            &mut last_push,
+            &client,
+            &directory,
+            || false,
+        )
+        .await;
+
+        assert!(
+            rec.msgs.lock().await.is_empty() && rec.interactive.lock().await.is_empty(),
+            "IM channel must not receive push while screen is unlocked"
+        );
+        assert!(
+            bridge
+                .lock()
+                .await
+                .take_global_permission(7, Some("req-1"))
+                .is_none(),
+            "suppressed permission card must not be recorded in global_permissions"
+        );
+
+        let raw = tokio::time::timeout(Duration::from_secs(3), webhook_task)
+            .await
+            .expect("webhook should still be delivered while screen is unlocked")
+            .unwrap();
+        assert!(raw.contains("permission_request"));
+    }
+
+    #[tokio::test]
+    async fn only_when_locked_delivers_im_push_when_locked() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let mut config = config_all_on(7);
+        config.only_when_locked = true;
+        let mut last_push = HashMap::new();
+        let directory = ConnectionDirectory::default();
+        let client = test_client();
+
+        process_envelope_with_screen_lock(
+            &turn_complete_envelope("desktop-conn"),
+            &bridge,
+            &chat,
+            &db.conn,
+            &config,
+            &mut last_push,
+            &client,
+            &directory,
+            || true,
+        )
+        .await;
+
+        assert_eq!(
+            rec.msgs.lock().await.len(),
+            1,
+            "IM channel must receive push when screen is locked"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_when_locked_off_delivers_without_probing_screen_lock() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let config = config_all_on(7);
+        assert!(!config.only_when_locked);
+        let mut last_push = HashMap::new();
+        let directory = ConnectionDirectory::default();
+        let client = test_client();
+
+        process_envelope_with_screen_lock(
+            &turn_complete_envelope("desktop-conn"),
+            &bridge,
+            &chat,
+            &db.conn,
+            &config,
+            &mut last_push,
+            &client,
+            &directory,
+            || panic!("screen lock should not be probed when only_when_locked is off"),
+        )
+        .await;
+
+        assert_eq!(rec.msgs.lock().await.len(), 1);
     }
 }

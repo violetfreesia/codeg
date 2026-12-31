@@ -7230,6 +7230,16 @@ export async function setChatEventTopLevelOnly(
   return getTransport().call("set_chat_event_top_level_only", { enabled })
 }
 
+export async function getChatEventOnlyWhenLocked(): Promise<boolean> {
+  return getTransport().call("get_chat_event_only_when_locked")
+}
+
+export async function setChatEventOnlyWhenLocked(
+  enabled: boolean
+): Promise<void> {
+  return getTransport().call("set_chat_event_only_when_locked", { enabled })
+}
+
 export async function getChatMessageLanguage(): Promise<string> {
   return getTransport().call("get_chat_message_language")
 }

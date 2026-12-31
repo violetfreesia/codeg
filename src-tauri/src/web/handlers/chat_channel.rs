@@ -270,6 +270,27 @@ pub async fn set_chat_event_top_level_only(
     Ok(Json(()))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetEventOnlyWhenLockedParams {
+    pub enabled: bool,
+}
+
+pub async fn get_chat_event_only_when_locked(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<bool>, AppCommandError> {
+    let result = cc_commands::get_chat_event_only_when_locked_core(&state.db).await?;
+    Ok(Json(result))
+}
+
+pub async fn set_chat_event_only_when_locked(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetEventOnlyWhenLockedParams>,
+) -> Result<Json<()>, AppCommandError> {
+    cc_commands::set_chat_event_only_when_locked_core(&state.db, params.enabled).await?;
+    Ok(Json(()))
+}
+
 pub async fn get_chat_message_language(
     Extension(state): Extension<Arc<AppState>>,
 ) -> Result<Json<String>, AppCommandError> {
