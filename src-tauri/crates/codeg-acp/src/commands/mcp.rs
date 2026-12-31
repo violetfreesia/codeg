@@ -3551,10 +3551,10 @@ fn local_mcp_readers() -> [LocalMcpReader; 21] {
             read_minimax_code_servers,
         ),
         LocalMcpReader::new("GitHub Copilot", McpAppType::Copilot, read_copilot_servers),
-        // Scan-only, so it reads last: the merge below is first-writer-wins,
-        // and a pi entry that won would decide the transport every save of
-        // that id is checked against — dropping an assignable agent that
-        // cannot host pi's transport.
+        // It reads last: the merge below is first-writer-wins, and a pi entry
+        // that won would decide the transport every save of that id is
+        // checked against — dropping an assignable agent that cannot host
+        // pi's transport.
         LocalMcpReader::new("pi", McpAppType::Pi, read_pi_servers),
     ]
 }
@@ -11469,7 +11469,7 @@ mod zcode_transport_tests {
     // id with ZCode's stdio one won, so the next save excluded ZCode as unable
     // to host HTTP and deleted its entry.
     #[test]
-    fn zcode_spec_wins_an_id_shared_with_the_scan_only_pi_source() {
+    fn zcode_spec_wins_an_id_shared_with_the_pi_source() {
         fn zcode_stdio() -> LocalMcpReadResult {
             Ok(BTreeMap::from([(
                 "shared".to_string(),
@@ -11490,7 +11490,7 @@ mod zcode_transport_tests {
         assert_eq!(
             readers.last().map(|reader| reader.app),
             Some(McpAppType::Pi),
-            "pi is scan-only and must read after every assignable agent"
+            "pi must read after every other agent"
         );
         let ordered: Vec<LocalMcpReader> = readers
             .iter()

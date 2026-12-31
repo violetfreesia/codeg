@@ -500,35 +500,88 @@ fn an_entry_that_is_no_server_is_listed_with_the_reason() {
 }
 
 #[test]
-fn listed_only_agents_are_read_and_never_written() {
+fn a_listed_only_agent_is_read_and_never_written() {
     let sandbox = Sandbox::new();
     sandbox.write(
         McpAppType::OpenClaw,
         r#"{"mcp": {"servers": {"a": {"command": "a", "auth": "oauth"}}}}"#,
     );
-    sandbox.write(
-        McpAppType::Pi,
-        r#"{"mcpServers": {"p": {"url": "https://p.test"}}}"#,
+    let agent = sandbox.agent(McpAppType::OpenClaw);
+    assert!(!agent.writable);
+    assert_eq!(agent.config.status, McpFileStatus::ReadOnly);
+    assert_eq!(
+        agent.config.reason.map(|reason| reason.code).as_deref(),
+        Some(codes::MANAGED_BY_AGENT)
     );
-    for (app, key) in [(McpAppType::OpenClaw, "a"), (McpAppType::Pi, "p")] {
-        let agent = sandbox.agent(app);
-        assert!(!agent.writable, "{app:?}");
-        assert_eq!(agent.config.status, McpFileStatus::ReadOnly);
-        assert_eq!(
-            agent.config.reason.map(|reason| reason.code).as_deref(),
-            Some(codes::MANAGED_BY_AGENT)
-        );
-        assert_eq!(agent.delivery, McpDelivery::AgentFile);
-        // Pi's driver hands its session the companion, whatever its file says;
-        // OpenClaw takes no servers with a session.
-        assert_eq!(agent.codeg_mcp, app == McpAppType::Pi, "{app:?}");
-        let entry = sandbox.entry(app, key);
-        assert!(entry.read_only && entry.definition.is_some());
-    }
+    assert_eq!(agent.delivery, McpDelivery::AgentFile);
+    let entry = sandbox.entry(McpAppType::OpenClaw, "a");
+    assert!(entry.read_only && entry.definition.is_some());
+    // OpenClaw opts out of MCP entirely.
+    assert!(!agent.codeg_mcp);
 }
 
-/// Codeg writes neither file, but what it lists is what the agent does: both
-/// leave a server with `enabled: false` out.
+/// pi reads `<agent-dir>/mcp.json` itself, so codeg writes that file: stdio
+/// and HTTP entries, `enabled: false` to switch one off, and no SSE — pi
+/// rejects the transport outright. What pi keeps beside the definition
+/// (`timeout`, `exposure`, …) stays as it is, and the built-in companion
+/// still reaches pi through its driver.
+#[tokio::test]
+async fn pi_is_written_in_the_file_it_reads_itself() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        McpAppType::Pi,
+        r#"{"mcpServers": {"dbx": {"command": "dbx-mcp", "timeout": 120, "exposure": "direct"}}}"#,
+    );
+    let agent = sandbox.agent(McpAppType::Pi);
+    assert!(agent.writable);
+    assert_eq!(agent.config.status, McpFileStatus::Ok);
+    assert_eq!(agent.delivery, McpDelivery::AgentFile);
+    assert!(agent.can_disable);
+    assert!(agent.codeg_mcp);
+
+    let refused = sandbox
+        .apply(vec![set(McpAppType::Pi, "old", sse("https://old.test/sse"))])
+        .await;
+    assert_eq!(refused.outcome, McpApplyOutcome::Invalid, "{refused:?}");
+    assert_eq!(
+        issue_codes(result_of(&refused, McpAppType::Pi)),
+        [codes::TRANSPORT_UNSUPPORTED]
+    );
+
+    let result = sandbox
+        .apply(vec![
+            set(
+                McpAppType::Pi,
+                "docs",
+                http("https://docs.test/mcp", &[("Authorization", "Bearer t")]),
+            ),
+            enable(McpAppType::Pi, "dbx", false),
+        ])
+        .await;
+    assert_eq!(result.outcome, McpApplyOutcome::Applied, "{result:?}");
+    assert_eq!(
+        parse_json(&sandbox.read(McpAppType::Pi).unwrap()),
+        json!({
+            "mcpServers": {
+                "dbx": {
+                    "command": "dbx-mcp",
+                    "timeout": 120,
+                    "exposure": "direct",
+                    "enabled": false
+                },
+                "docs": {
+                    "type": "http",
+                    "url": "https://docs.test/mcp",
+                    "headers": {"Authorization": "Bearer t"}
+                }
+            }
+        })
+    );
+    assert!(!sandbox.entry(McpAppType::Pi, "dbx").enabled);
+}
+
+/// Codeg writes Pi's file and only lists OpenClaw's, but what it reads matches
+/// what both agents do: both leave a server with `enabled: false` out.
 #[test]
 fn a_listed_only_agents_own_off_flag_is_read() {
     let sandbox = Sandbox::new();
@@ -555,21 +608,22 @@ fn a_listed_only_agents_own_off_flag_is_read() {
             [codes::INVALID_ENABLED_FLAG],
             "{app:?}"
         );
-        assert!(!sandbox.agent(app).writable, "{app:?}");
+        // OpenClaw is listed only; the Harness page writes Pi's file.
+        assert_eq!(sandbox.agent(app).writable, app == McpAppType::Pi, "{app:?}");
     }
 }
 
 #[tokio::test]
 async fn an_operation_on_a_listed_only_agent_is_refused() {
     let sandbox = Sandbox::new();
-    let before = r#"{"mcpServers": {"p": {"url": "https://p.test"}}}"#;
-    sandbox.write(McpAppType::Pi, before);
-    let result = sandbox.apply(vec![remove(McpAppType::Pi, "p")]).await;
+    let before = r#"{"mcp": {"servers": {"a": {"command": "a"}}}}"#;
+    sandbox.write(McpAppType::OpenClaw, before);
+    let result = sandbox.apply(vec![remove(McpAppType::OpenClaw, "a")]).await;
     assert_eq!(result.outcome, McpApplyOutcome::Invalid);
-    let pi = result_of(&result, McpAppType::Pi);
-    assert_eq!(pi.status, McpAgentStatus::ReadOnly);
-    assert_eq!(issue_codes(pi), [codes::AGENT_READ_ONLY]);
-    assert_eq!(sandbox.read(McpAppType::Pi).as_deref(), Some(before));
+    let open_claw = result_of(&result, McpAppType::OpenClaw);
+    assert_eq!(open_claw.status, McpAgentStatus::ReadOnly);
+    assert_eq!(issue_codes(open_claw), [codes::AGENT_READ_ONLY]);
+    assert_eq!(sandbox.read(McpAppType::OpenClaw).as_deref(), Some(before));
 }
 
 // ─── Editing ────────────────────────────────────────────────────────────
