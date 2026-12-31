@@ -1949,6 +1949,7 @@ pub(super) fn codeg_submit_auto_allow_option(req: &RequestPermissionRequest, giv
 pub(super) const CODEG_READ_ONLY_TOOLS: &[&str] = &[
     "get_session_info",
     "get_current_session",
+    "run_config",
     "project_list",
     "item_list",
     "item_read",

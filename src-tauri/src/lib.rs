@@ -1576,6 +1576,25 @@ mod tauri_app {
                             },
                         ),
                     );
+                    {
+                        let run_cfg_data_dir = app
+                            .path()
+                            .app_data_dir()
+                            .map(|p| crate::paths::resolve_effective_data_dir(&p))
+                            .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                        listener.set_run_configs(std::sync::Arc::new(
+                            crate::commands::run_config_runtime::DbRunConfigToolAccess::new(
+                                std::sync::Arc::new(db::AppDatabase {
+                                    conn: db_conn.clone(),
+                                }),
+                                app.state::<crate::terminal::manager::TerminalManager>()
+                                    .clone_ref(),
+                                crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                                run_cfg_data_dir,
+                                "main",
+                            ),
+                        ));
+                    }
                     // Bind through the service handle rather than a bare
                     // `listener.run` spawn: it keeps the bind error and the
                     // accept-loop handle around, which is what lets the

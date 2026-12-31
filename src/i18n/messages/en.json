@@ -4291,7 +4291,9 @@
           "needs_review": "needs review",
           "blocked": "blocked",
           "unknown": "unknown"
-        }
+        },
+        "runConfig": "Run config: {detail}",
+        "runConfigNoDetail": "Run config"
       },
       "askQuestionResult": {
         "title": "Question",

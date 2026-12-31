@@ -4291,7 +4291,9 @@
           "needs_review": "검토 필요",
           "blocked": "차단됨",
           "unknown": "알 수 없음"
-        }
+        },
+        "runConfig": "실행 구성: {detail}",
+        "runConfigNoDetail": "실행 구성"
       },
       "askQuestionResult": {
         "title": "질문",

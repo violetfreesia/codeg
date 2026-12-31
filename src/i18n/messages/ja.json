@@ -4291,7 +4291,9 @@
           "needs_review": "要確認",
           "blocked": "ブロック",
           "unknown": "不明"
-        }
+        },
+        "runConfig": "実行構成: {detail}",
+        "runConfigNoDetail": "実行構成"
       },
       "askQuestionResult": {
         "title": "質問",

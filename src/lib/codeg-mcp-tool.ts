@@ -45,6 +45,7 @@ export const CODEG_MCP_WORKBENCH_TOOLS = [
   "get_session_info",
   "get_current_session",
   "set_session_title",
+  "run_config",
   "task_progress",
   "task_complete",
   "create_automation",
@@ -260,6 +261,17 @@ const ARG_SPECS: Record<
   set_session_title: {
     fields: ["title"],
     detail: (args) => str(args, "title"),
+  },
+  run_config: {
+    fields: ["action", "name", "id"],
+    detail: (args) => {
+      const action = str(args, "action")
+      const target =
+        str(args, "name") ??
+        (typeof args.id === "number" ? `#${args.id}` : null)
+      if (action && target) return `${action} · ${target}`
+      return action ?? target
+    },
   },
   task_progress: {
     fields: ["message"],

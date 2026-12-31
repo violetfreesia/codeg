@@ -10,6 +10,7 @@ import {
   terminalWrite,
   terminalResize,
   terminalKill,
+  type RunConfigSpawnMeta,
 } from "@/lib/api"
 import { createWriteQueue, type WriteQueue } from "@/lib/terminal/write-queue"
 import { getTerminalTheme } from "@/lib/terminal/theme"
@@ -104,6 +105,7 @@ interface TerminalViewProps {
   lookUpDefaultShell?: boolean
   initialCommand?: string
   env?: Record<string, string>
+  runConfig?: RunConfigSpawnMeta
   isActive: boolean
   isVisible: boolean
   /**
@@ -144,6 +146,7 @@ export function TerminalView({
   lookUpDefaultShell = false,
   initialCommand,
   env,
+  runConfig,
   isActive,
   isVisible,
   keybarVisible = false,
@@ -168,6 +171,7 @@ export function TerminalView({
   const isActiveRef = useRef(isActive)
   const isVisibleRef = useRef(isVisible)
   const envRef = useRef(env)
+  const runConfigRef = useRef(runConfig)
   const onProcessExitedRef = useRef(onProcessExited)
   const onSpawnedRef = useRef(onSpawned)
   const onProcessRestoredRef = useRef(onProcessRestored)
@@ -350,10 +354,11 @@ export function TerminalView({
 
   useEffect(() => {
     envRef.current = env
+    runConfigRef.current = runConfig
     onProcessExitedRef.current = onProcessExited
     onSpawnedRef.current = onSpawned
     onProcessRestoredRef.current = onProcessRestored
-  }, [env, onProcessExited, onSpawned, onProcessRestored])
+  }, [env, runConfig, onProcessExited, onSpawned, onProcessRestored])
 
   useEffect(() => {
     spawnOnMissingRef.current = spawnOnMissingProp
@@ -820,7 +825,8 @@ export function TerminalView({
             launchShell,
             initialCommand,
             terminalId,
-            envRef.current
+            envRef.current,
+            runConfigRef.current
           )
           // Reported before anything that bails out on unmount: the tab
           // outlives this view (a drawer swiped shut mid-spawn), and whichever

@@ -29,6 +29,7 @@ import {
   CircleCheckBig,
   ClipboardList,
   Pencil,
+  Play,
   RotateCcw,
   Send,
   Signpost,
@@ -71,6 +72,7 @@ export const CODEG_MCP_TOOL_ICONS: Record<
   get_session_info: BookOpen,
   get_current_session: BookOpen,
   set_session_title: Pencil,
+  run_config: Play,
   task_progress: Signpost,
   task_complete: CircleCheckBig,
   create_automation: CalendarClock,
@@ -149,6 +151,10 @@ export function CodegMcpToolCard({
         return model.detail
           ? t("setSessionTitle", { title: model.detail })
           : t("setSessionTitleNoTitle")
+      case "run_config":
+        return model.detail
+          ? t("runConfig", { detail: model.detail })
+          : t("runConfigNoDetail")
       case "task_progress":
         return model.detail
           ? t("taskProgress", { message: model.detail })

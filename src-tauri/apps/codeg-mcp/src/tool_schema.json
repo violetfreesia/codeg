@@ -274,6 +274,92 @@
     }
   },
   {
+    "name": "run_config",
+    "description": "Manage/run project Run Configurations (by id or name).",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "create",
+            "update",
+            "delete",
+            "start",
+            "stop",
+            "restart",
+            "logs"
+          ]
+        },
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "shell",
+            "npm",
+            "compound"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command or npm script"
+        },
+        "args": {
+          "type": "string"
+        },
+        "working_dir": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "allow_parallel": {
+          "type": "boolean"
+        },
+        "open_tool_window": {
+          "type": "boolean"
+        },
+        "package_manager": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "pnpm",
+            "npm",
+            "yarn",
+            "bun"
+          ]
+        },
+        "before_launch": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "compound": {
+          "type": "object"
+        },
+        "terminal_id": {
+          "type": "string"
+        },
+        "tail_lines": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
     "name": "create_automation",
     "description": "Save a codeg automation: a prompt and project run unattended on a `cron` schedule or on demand. For work that repeats or happens at a set time ('every morning'), not work to do now. Runs can't see this chat. Saving doesn't run it.",
     "inputSchema": {
@@ -1471,15 +1557,15 @@
         },
         "for": {
           "type": "string",
-          "description": "Only when the turn has inputs from several sources: the input's id (#58, m12)."
+          "description": "Which input (#58, m12), if from several sources."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         },
         "reason": {
           "type": "string",
-          "description": "Required if suggest=true. Explain why it fits the owner (first 1000 chars kept)."
+          "description": "With suggest: why it fits the owner (max 1000 chars)."
         }
       }
     }
@@ -1520,15 +1606,15 @@
         },
         "for": {
           "type": "string",
-          "description": "Only when the turn has inputs from several sources: the input's id (#58, m12)."
+          "description": "Which input (#58, m12), if from several sources."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         },
         "reason": {
           "type": "string",
-          "description": "Required if suggest=true. Explain why it fits the owner (first 1000 chars kept)."
+          "description": "With suggest: why it fits the owner (max 1000 chars)."
         }
       }
     }
@@ -1923,22 +2009,22 @@
         },
         "for": {
           "type": "string",
-          "description": "Only when the turn has inputs from several sources: the input's id (#58, m12)."
+          "description": "Which input (#58, m12), if from several sources."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         },
         "reason": {
           "type": "string",
-          "description": "Required if suggest=true. Explain why it fits the owner (first 1000 chars kept)."
+          "description": "With suggest: why it fits the owner (max 1000 chars)."
         }
       }
     }
   },
   {
     "name": "prefs_update",
-    "description": "Change a setting. auto|ask keys: act at once, or the owner confirms first; level_*: how urgent each kind of news is; rule_*: codeg's proposal cards (thresholds in rule_*_hours/_days/_minutes/_count); *_via: how news of that urgency reaches the owner. Keys: reply_length short|medium|long; cards prefer|decisions|never; when_unsure assume|ask; chat_changes apply|show; confirm_dispatch never|code|always; auto|ask: followups,messages,interrupt_retry,accept_revise,forge_comment,issue_close,pr_merge,routine_dispatch,plans,pr_conflict,review_feedback,outsider_comments; exec_questions,exec_plans assistant|owner; tidy auto|draft|off; ci_failure fix|ask|tell; wrap auto|ask|off; weekly_review brief|wrap|off; on|off: auto_accept,flush,presence,proactive,brief,brief_needs,brief_night,brief_bots,brief_schedule,brief_loose,brief_yesterday,wrap_tonight,keep_awake,menubar,dock_badge,history_sessions,history_tasks,reactions,rule_failed,rule_review,rule_session,rule_pr_review,rule_uncommitted,rule_idle,rule_behind,rule_repeat,rule_suggest,rule_undo,rule_idle_bot; loop_rounds 0-1000 (0 unlimited); retry_rounds,accept_rounds,ci_rounds 0-10; pr_checks_wait_hours 1-48; pr_review_wait_days 1-14; rule_failed_hours,rule_review_hours,rule_uncommitted_hours 0-720; rule_session_minutes 0-1440; rule_pr_review_days,rule_idle_days 0-90; rule_repeat_count 2-20; time_zone system|IANA name; urgent_via system_attention|system|in_page; normal_via system|in_page|today; low_via today|digest; focus_wait 0-60; quiet_hours auto|fixed|none; quiet_from,quiet_to,morning_at,brief_at HH:MM; quiet_lets reminders|urgent; morning,brief_time hours|fixed; brief_suggestions 0-5; projects \"all\"|\"only\"|{\"add\":id}|{\"remove\":id}|[ids]; urgent|normal|low: level_reminder,level_forwarded,level_approval,level_waiting,level_question,level_confirm,level_stuck,level_done,level_reply,level_exchange,level_changed,level_answered,level_acceptance,level_forge,level_pr_ready,level_pr,level_routine,level_routine_paused,level_used_up,level_memory,level_plan,level_plan_stuck,level_proposal,level_proposal_low,level_brief; automation_level standard|ask_more; disturb_level quiet|standard|more. Yours: auto_compact_percent 0-100; compact_command string|null; handoff_budget_chars 4000-200000; dispatch_concurrency 0-64; skill_enabled true|false; brain {agent_type, options}.",
+    "description": "Change settings. auto|ask: act now or confirm; level_*: urgency; rule_*: proposal cards; *_via: delivery. Keys: reply_length short|medium|long; cards prefer|decisions|never; when_unsure assume|ask; chat_changes apply|show; confirm_dispatch never|code|always; auto|ask: followups,messages,interrupt_retry,accept_revise,forge_comment,issue_close,pr_merge,routine_dispatch,plans,pr_conflict,review_feedback,outsider_comments; exec_questions,exec_plans assistant|owner; tidy auto|draft|off; ci_failure fix|ask|tell; wrap auto|ask|off; weekly_review brief|wrap|off; on|off: auto_accept,flush,presence,proactive,brief,brief_needs,brief_night,brief_bots,brief_schedule,brief_loose,brief_yesterday,wrap_tonight,keep_awake,menubar,dock_badge,history_sessions,history_tasks,reactions,rule_failed,rule_review,rule_session,rule_pr_review,rule_uncommitted,rule_idle,rule_behind,rule_repeat,rule_suggest,rule_undo,rule_idle_bot; loop_rounds 0-1000 (0 unlimited); retry_rounds,accept_rounds,ci_rounds 0-10; pr_checks_wait_hours 1-48; pr_review_wait_days 1-14; rule_failed_hours,rule_review_hours,rule_uncommitted_hours 0-720; rule_session_minutes 0-1440; rule_pr_review_days,rule_idle_days 0-90; rule_repeat_count 2-20; time_zone system|IANA name; urgent_via system_attention|system|in_page; normal_via system|in_page|today; low_via today|digest; focus_wait 0-60; quiet_hours auto|fixed|none; quiet_from,quiet_to,morning_at,brief_at HH:MM; quiet_lets reminders|urgent; morning,brief_time hours|fixed; brief_suggestions 0-5; projects \"all\"|\"only\"|{\"add\":id}|{\"remove\":id}|[ids]; urgent|normal|low: level_reminder,level_forwarded,level_approval,level_waiting,level_question,level_confirm,level_stuck,level_done,level_reply,level_exchange,level_changed,level_answered,level_acceptance,level_forge,level_pr_ready,level_pr,level_routine,level_routine_paused,level_used_up,level_memory,level_plan,level_plan_stuck,level_proposal,level_proposal_low,level_brief; automation_level standard|ask_more; disturb_level quiet|standard|more. Yours: auto_compact_percent 0-100; compact_command string|null; handoff_budget_chars 4000-200000; dispatch_concurrency 0-64; skill_enabled true|false; brain {agent_type, options}.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1965,20 +2051,20 @@
         "quote": {
           "type": "string",
           "maxLength": 1000,
-          "description": "Owner's words this turn; required unless suggest."
+          "description": "Owner's words; required unless suggest."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         },
         "reason": {
           "type": "string",
           "maxLength": 1000,
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "for": {
           "type": "string",
-          "description": "Only when the turn has inputs from several sources: the input's id (#58, m12)."
+          "description": "Which input (#58, m12), if from several sources."
         }
       }
     }
@@ -2063,20 +2149,20 @@
         "quote": {
           "type": "string",
           "maxLength": 1000,
-          "description": "Owner's words this turn; required unless suggest."
+          "description": "Owner's words; required unless suggest."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         },
         "reason": {
           "type": "string",
           "maxLength": 1000,
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "for": {
           "type": "string",
-          "description": "Only when the turn has inputs from several sources: the input's id (#58, m12)."
+          "description": "Which input (#58, m12), if from several sources."
         }
       }
     }
@@ -2176,20 +2262,20 @@
         "quote": {
           "type": "string",
           "maxLength": 1000,
-          "description": "Owner's words this turn; required unless suggest."
+          "description": "Owner's words; required unless suggest."
         },
         "reason": {
           "type": "string",
           "maxLength": 1000,
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         },
         "for": {
           "type": "string",
-          "description": "Only when the turn has inputs from several sources: the input's id (#58, m12)."
+          "description": "Which input (#58, m12), if from several sources."
         }
       }
     }
@@ -2339,11 +2425,11 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         }
       }
     }
@@ -2377,11 +2463,11 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         }
       }
     }
@@ -2634,11 +2720,11 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         }
       },
       "required": [
@@ -2805,11 +2891,11 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "With suggest: why."
         },
         "suggest": {
           "type": "boolean",
-          "description": "Only your own idea: goes to the owner as a card and happens only if accepted."
+          "description": "Own idea: shown as a card, runs only if accepted."
         }
       },
       "required": [

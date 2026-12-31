@@ -682,6 +682,17 @@ async fn async_main(
                 manager: Arc::new(state.connection_manager.clone_ref()),
             }),
         );
+        listener.set_run_configs(Arc::new(
+            codeg_lib::commands::run_config_runtime::DbRunConfigToolAccess::new(
+                Arc::new(codeg_lib::db::AppDatabase {
+                    conn: state.db.conn.clone(),
+                }),
+                state.terminal_manager.clone_ref(),
+                state.emitter.clone(),
+                state.data_dir.clone(),
+                "web",
+            ),
+        ));
         // Bind through the service handle rather than a bare `listener.run`
         // spawn: it keeps the bind error and the accept-loop handle around, so
         // the workspace status indicator can report why the broker socket is

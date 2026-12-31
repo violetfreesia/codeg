@@ -268,6 +268,15 @@ pub struct BrokerSetSessionTitleRequest {
     pub title: String,
 }
 
+/// Manage and control project run configurations (list / create / update /
+/// delete / start / stop / restart / logs) for the caller's current project
+/// folder. Backs the `run_config` MCP tool.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerRunConfigRequest {
+    pub token: String,
+    pub input: Value,
+}
+
 /// Report a progress milestone for the work task driving the parent session.
 /// Backs the `task_progress` MCP tool. Authenticated by the per-launch `token`;
 /// the listener resolves the parent connection from it and the task engine maps
@@ -538,6 +547,7 @@ pub enum BrokerMessage {
     SessionInfo(BrokerSessionRequest),
     CurrentSession(BrokerCurrentSessionRequest),
     SetSessionTitle(BrokerSetSessionTitleRequest),
+    RunConfig(BrokerRunConfigRequest),
     TaskProgress(BrokerTaskProgressRequest),
     TaskComplete(BrokerTaskCompleteRequest),
     ResultSchema(BrokerResultSchemaRequest),
@@ -976,6 +986,14 @@ pub async fn client_set_session_title_round_trip(
     req: &BrokerSetSessionTitleRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::SetSessionTitle(req.clone())).await
+}
+
+/// Dispatch a `run_config` request and read back the serialized JSON outcome.
+pub async fn client_run_config_round_trip(
+    socket_path: &str,
+    req: &BrokerRunConfigRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::RunConfig(req.clone())).await
 }
 
 /// Dispatch a `task_progress` report and read back the `{ recorded }` ack.

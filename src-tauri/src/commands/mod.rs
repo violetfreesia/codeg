@@ -78,6 +78,7 @@ pub mod feedback;
 pub mod file_io;
 pub mod folder_commands;
 pub mod folder_links;
+pub mod run_config_runtime;
 pub use codeg_core::commands::folders;
 pub use codeg_acp::commands::inbox;
 pub use codeg_work::commands::forge;

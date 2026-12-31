@@ -37,7 +37,8 @@ use crate::acp::delegation::transport::{
     BrokerCommitFeedbackRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
     BrokerCurrentSessionRequest, BrokerFeedbackRequest, BrokerListAssistantsRequest,
     BrokerMessage, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
-    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerSetSessionTitleRequest,
+    BrokerResumeTaskRequest, BrokerRunConfigRequest, BrokerSessionRequest,
+    BrokerSetSessionTitleRequest,
     BrokerStatusRequest, BrokerSteerTaskRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
@@ -54,6 +55,7 @@ use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
 use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthoringAccess};
 use crate::acp::result_tool::ResultToolAccess;
+use crate::acp::run_config_tools::{NoopRunConfigTools, RunConfigToolAccess};
 use crate::acp::session_info::{
     normalize_session_title, SessionInfo, SessionInfoAccess, SessionTitleUpdateOutcome,
 };
@@ -191,6 +193,10 @@ pub struct DelegationListener {
     /// on the root connection of a `codeg-cli` run given `--output-schema`.
     /// Same token → parent-connection scoping as the delegation arms.
     pub results: Arc<dyn ResultToolAccess>,
+    /// Manages and controls project run configurations (`run_config` MCP tool).
+    /// Installed via [`DelegationListener::set_run_configs`] by desktop/server
+    /// hosts; defaults to [`NoopRunConfigTools`].
+    run_configs: std::sync::RwLock<Arc<dyn RunConfigToolAccess>>,
 }
 
 impl DelegationListener {
@@ -220,7 +226,15 @@ impl DelegationListener {
             browser,
             computer,
             results,
+            run_configs: std::sync::RwLock::new(Arc::new(NoopRunConfigTools)),
         })
+    }
+
+    /// Install the host-backed `run_config` MCP tool handler.
+    pub fn set_run_configs(&self, access: Arc<dyn RunConfigToolAccess>) {
+        if let Ok(mut guard) = self.run_configs.write() {
+            *guard = access;
+        }
     }
 
     /// Bind the socket, then serve it forever. Kept as the one-call entry
@@ -638,6 +652,9 @@ impl DelegationListener {
             BrokerMessage::SetSessionTitle(req) => {
                 session_title_update_response(self.process_set_session_title(req).await)?
             }
+            BrokerMessage::RunConfig(req) => BrokerResponse {
+                outcome: self.process_run_config(req).await,
+            },
             BrokerMessage::TaskProgress(req) => {
                 task_ack_response(self.process_task_progress(req).await)?
             }
@@ -1229,6 +1246,32 @@ impl DelegationListener {
         };
         self.session_info
             .update_title(conversation_id, clean_title)
+            .await
+    }
+
+    async fn process_run_config(&self, req: BrokerRunConfigRequest) -> Value {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return serde_json::json!({
+                "ok": false,
+                "error": "Invalid or expired session token."
+            });
+        };
+        let conversation_id = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await;
+        let handler = self
+            .run_configs
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| Arc::new(NoopRunConfigTools));
+        handler
+            .handle(
+                &entry.parent_connection_id,
+                conversation_id,
+                &entry.working_dir,
+                req.input,
+            )
             .await
     }
 
