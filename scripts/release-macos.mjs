@@ -10,7 +10,8 @@
  *   --draft           Upload assets and keep the GitHub Release as a draft.
  *   --push            Push current branch to origin before creating the release.
  *   --skip-frontend   Reuse existing `out/` instead of running `pnpm build`.
- *   --skip-speech     Skip building/staging the local `codeg-speech` engine.
+ *   --with-speech     Build/stage the local `codeg-speech` engine (requires cmake; skipped by default).
+ *   --skip-speech     Skip building/staging `codeg-speech` (default).
  *   --allow-dirty     Allow running with uncommitted changes in the repo.
  *   --dry-run         Resolve version and changelog without building or uploading.
  *   -h, --help        Show this help text.
@@ -68,7 +69,7 @@ function parseArgs(argv) {
     draft: false,
     push: false,
     skipFrontend: false,
-    skipSpeech: false,
+    withSpeech: false,
     allowDirty: false,
     dryRun: false,
   }
@@ -95,8 +96,10 @@ function parseArgs(argv) {
       opts.push = true
     } else if (a === "--skip-frontend") {
       opts.skipFrontend = true
+    } else if (a === "--with-speech") {
+      opts.withSpeech = true
     } else if (a === "--skip-speech") {
-      opts.skipSpeech = true
+      opts.withSpeech = false
     } else if (a === "--allow-dirty") {
       opts.allowDirty = true
     } else if (a === "--dry-run") {
@@ -312,8 +315,8 @@ function resolveVersionAndNotes(opts, releases) {
 }
 
 function prepareSpeechEngine(opts) {
-  if (opts.skipSpeech) {
-    warn("Skipping local speech engine (--skip-speech).")
+  if (!opts.withSpeech) {
+    log("3/7 Skipping local speech engine (default; pass --with-speech to include).")
     return null
   }
   const cacheKey = execText("node", [
