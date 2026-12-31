@@ -882,14 +882,14 @@ describe("SystemNetworkSettings — the phone's Settings tab", () => {
     call.mockImplementation(liveServerCalls({ seq: 1, status: "idle" }))
   })
 
-  it("heads the desktop page with the account card", async () => {
+  it("hides the SRN account card on desktop", async () => {
     renderWithIntl()
 
     await screen.findByRole("heading", { name: "Network Proxy" })
-    expect(screen.getByTestId("srn-account-card")).toBeInTheDocument()
+    expect(screen.queryByTestId("srn-account-card")).not.toBeInTheDocument()
   })
 
-  it("leaves the account card to the Settings tab's own, one screen up", async () => {
+  it("hides the SRN account card on mobile", async () => {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <UpdateProvider>
