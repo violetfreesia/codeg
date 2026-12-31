@@ -415,6 +415,9 @@ function withStampedVersion(version, fn) {
 }
 
 function buildAndSign(version, speechDir, opts) {
+  const signingPrivateKey =
+    process.env.TAURI_SIGNING_PRIVATE_KEY ||
+    readFileSync(DEFAULT_KEY_PATH, "utf8").trim()
   const buildEnv = {
     ...process.env,
     NODE_OPTIONS: [
@@ -424,7 +427,7 @@ function buildAndSign(version, speechDir, opts) {
       .filter(Boolean)
       .join(" "),
     APPLE_SIGNING_IDENTITY: DEFAULT_SIGN_ID,
-    TAURI_SIGNING_PRIVATE_KEY_PATH: DEFAULT_KEY_PATH,
+    TAURI_SIGNING_PRIVATE_KEY: signingPrivateKey,
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: DEFAULT_KEY_PASS,
   }
 
