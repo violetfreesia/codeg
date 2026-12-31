@@ -526,7 +526,116 @@ function buildAndSign(version, speechDir, opts) {
   log("Verifying signed codeg.app...")
   runInherited("codesign", ["--verify", "--deep", "--strict", appPath])
 
+  pruneStaleReleaseArtifacts(version)
+
   return { appPath, tarPath, sigPath, dmgPath }
+}
+
+/**
+ * Stamping `[package].version` creates a fresh Cargo metadata hash for `codeg`
+ * on every release (~1 GiB per release in `target/release/build/codeg/`).
+ * Keep only the newest hash per `(unit, features)` across `target/release/build/*`,
+ * keep only the latest incremental dir per crate, and drop previous version DMGs.
+ */
+function pruneStaleReleaseArtifacts(currentVersion) {
+  const releaseDir = join(SRC_TAURI, "target", "release")
+  let removed = 0
+
+  const buildDir = join(releaseDir, "build")
+  if (existsSync(buildDir)) {
+    for (const pkgEntry of readdirSync(buildDir, { withFileTypes: true })) {
+      if (!pkgEntry.isDirectory()) continue
+      const pkgPath = join(buildDir, pkgEntry.name)
+      const groups = new Map()
+      for (const hashEntry of readdirSync(pkgPath, { withFileTypes: true })) {
+        if (!hashEntry.isDirectory()) continue
+        const hashPath = join(pkgPath, hashEntry.name)
+        const fpDir = join(hashPath, "fingerprint")
+        if (!existsSync(fpDir)) continue
+        const jsonFile = readdirSync(fpDir).find((f) => f.endsWith(".json"))
+        if (!jsonFile) continue
+        let mtimeMs = 0
+        for (const name of ["invoked.timestamp", jsonFile]) {
+          const p = join(fpDir, name)
+          if (existsSync(p)) mtimeMs = Math.max(mtimeMs, statSync(p).mtimeMs)
+        }
+        let features = ""
+        let pathHash = ""
+        let targetHash = ""
+        try {
+          const meta = JSON.parse(readFileSync(join(fpDir, jsonFile), "utf8"))
+          if (typeof meta.features === "string") features = meta.features
+          if (meta.path !== undefined) pathHash = String(meta.path)
+          if (meta.target !== undefined) targetHash = String(meta.target)
+        } catch {
+          /* ignore */
+        }
+        const key = `${jsonFile.slice(0, -5)}::${pathHash}::${targetHash}::${features}`
+        const list = groups.get(key) ?? []
+        list.push({ path: hashPath, mtimeMs })
+        groups.set(key, list)
+      }
+      for (const list of groups.values()) {
+        if (list.length <= 1) continue
+        list.sort((a, b) => b.mtimeMs - a.mtimeMs)
+        for (const stale of list.slice(1)) {
+          rmSync(stale.path, { recursive: true, force: true })
+          removed += 1
+        }
+      }
+    }
+  }
+
+  const incDir = join(releaseDir, "incremental")
+  if (existsSync(incDir)) {
+    const crateGroups = new Map()
+    for (const entry of readdirSync(incDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const idx = entry.name.lastIndexOf("-")
+      if (idx <= 0) continue
+      const crateName = entry.name.slice(0, idx)
+      const full = join(incDir, entry.name)
+      const list = crateGroups.get(crateName) ?? []
+      list.push({ path: full, mtimeMs: statSync(full).mtimeMs })
+      crateGroups.set(crateName, list)
+    }
+    for (const list of crateGroups.values()) {
+      list.sort((a, b) => b.mtimeMs - a.mtimeMs)
+      for (const stale of list.slice(1)) {
+        rmSync(stale.path, { recursive: true, force: true })
+        removed += 1
+      }
+      const kept = list[0]
+      if (kept) {
+        const sessions = readdirSync(kept.path, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && d.name.startsWith("s-"))
+          .map((d) => {
+            const p = join(kept.path, d.name)
+            return { path: p, mtimeMs: statSync(p).mtimeMs }
+          })
+          .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        for (const oldSession of sessions.slice(1)) {
+          rmSync(oldSession.path, { recursive: true, force: true })
+          removed += 1
+        }
+      }
+    }
+  }
+
+  const dmgDir = join(releaseDir, "bundle", "dmg")
+  const keepDmgName = `codeg_${currentVersion}_aarch64.dmg`
+  if (existsSync(dmgDir)) {
+    for (const f of readdirSync(dmgDir)) {
+      if (f.endsWith(".dmg") && f !== keepDmgName) {
+        rmSync(join(dmgDir, f), { force: true })
+        removed += 1
+      }
+    }
+  }
+
+  if (removed > 0) {
+    log(`Pruned ${removed} stale release cache entries from src-tauri/target/release.`)
+  }
 }
 
 function uploadAsset(uploadUrlTemplate, releaseId, existingAssets, filePath, assetName, contentType) {
