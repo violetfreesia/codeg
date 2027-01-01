@@ -568,14 +568,43 @@ pub async fn open_settings_window(
 #[serde(rename_all = "camelCase")]
 pub struct OpenCommitWindowParams {
     pub folder_id: i32,
+    pub repo_path: Option<String>,
+}
+
+async fn validated_repo_path_query_suffix(
+    state: &AppState,
+    folder_id: i32,
+    repo_path: Option<&str>,
+) -> Result<String, AppCommandError> {
+    let Some(raw) = repo_path.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(String::new());
+    };
+    let folder = crate::db::service::folder_service::get_folder_by_id(&state.db.conn, folder_id)
+        .await
+        .map_err(AppCommandError::from)?
+        .ok_or_else(|| {
+            AppCommandError::not_found(format!("Folder {folder_id} not found"))
+                .with_detail(format!("folder_id={folder_id}"))
+        })?;
+    let validated = crate::git_repo::validate_workspace_repo_path(
+        std::path::Path::new(&folder.path),
+        Some(raw),
+    )?;
+    Ok(validated
+        .map(|value| format!("&repoPath={}", urlencoding::encode(&value)))
+        .unwrap_or_default())
 }
 
 /// Web equivalent of `open_commit_window`: returns the navigation path.
 pub async fn open_commit_window(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<OpenCommitWindowParams>,
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {
+    let repo_param =
+        validated_repo_path_query_suffix(&state, params.folder_id, params.repo_path.as_deref())
+            .await?;
     Ok(Json(SettingsNavigationResult {
-        path: format!("/commit?folderId={}", params.folder_id),
+        path: format!("/commit?folderId={}{repo_param}", params.folder_id),
     }))
 }
 
@@ -585,9 +614,11 @@ pub struct OpenMergeWindowParams {
     pub folder_id: i32,
     pub operation: Option<String>,
     pub upstream_commit: Option<String>,
+    pub repo_path: Option<String>,
 }
 
 pub async fn open_merge_window(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<OpenMergeWindowParams>,
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {
     let mut path = format!("/merge?folderId={}", params.folder_id);
@@ -597,6 +628,10 @@ pub async fn open_merge_window(
     if let Some(uc) = &params.upstream_commit {
         path.push_str(&format!("&upstreamCommit={uc}"));
     }
+    let repo_param =
+        validated_repo_path_query_suffix(&state, params.folder_id, params.repo_path.as_deref())
+            .await?;
+    path.push_str(&repo_param);
     Ok(Json(SettingsNavigationResult { path }))
 }
 
@@ -624,10 +659,14 @@ pub async fn open_import_sessions_window(
 }
 
 pub async fn open_stash_window(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<OpenCommitWindowParams>,
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {
+    let repo_param =
+        validated_repo_path_query_suffix(&state, params.folder_id, params.repo_path.as_deref())
+            .await?;
     Ok(Json(SettingsNavigationResult {
-        path: format!("/stash?folderId={}", params.folder_id),
+        path: format!("/stash?folderId={}{repo_param}", params.folder_id),
     }))
 }
 
@@ -637,9 +676,11 @@ pub struct OpenPushWindowParams {
     pub folder_id: i32,
     /// Branch to push; omitted targets the checked-out one.
     pub branch: Option<String>,
+    pub repo_path: Option<String>,
 }
 
 pub async fn open_push_window(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<OpenPushWindowParams>,
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {
     // Branch names carry `/` (and may carry `#`/`?`), so they have to be encoded
@@ -651,8 +692,14 @@ pub async fn open_push_window(
         .filter(|value| !value.is_empty())
         .map(|value| format!("&branch={}", urlencoding::encode(value)))
         .unwrap_or_default();
+    let repo_param =
+        validated_repo_path_query_suffix(&state, params.folder_id, params.repo_path.as_deref())
+            .await?;
     Ok(Json(SettingsNavigationResult {
-        path: format!("/push?folderId={}{branch_param}", params.folder_id),
+        path: format!(
+            "/push?folderId={}{branch_param}{repo_param}",
+            params.folder_id
+        ),
     }))
 }
 

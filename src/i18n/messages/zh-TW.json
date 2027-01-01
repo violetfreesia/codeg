@@ -4474,6 +4474,18 @@
     },
     "toasts": {
       "cloneFailed": "複製儲存庫失敗"
+    },
+    "multiRepo": {
+      "selectRepo": "選擇儲存庫",
+      "allReposCount": "全部儲存庫 ({count})",
+      "searchReposPlaceholder": "篩選儲存庫...",
+      "noMatchingRepos": "沒有符合的儲存庫",
+      "repoActions": "{name} 的操作",
+      "quickCommitHere": "快速提交",
+      "committingTo": "提交至 {name}",
+      "dirtyReposSummary": "{dirty} / {total} 個有變更",
+      "allCleanSummary": "{total} 個儲存庫無變更",
+      "cleanReposSection": "無變更儲存庫 ({count})"
     }
   },
   "ProjectBoot": {

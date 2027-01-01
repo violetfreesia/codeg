@@ -1842,10 +1842,12 @@ function FileWorkspacePanelBody() {
     // routes its rows through the active folder. (Diff tabs always carry a
     // numeric folderId; the ?? undefined only satisfies the option type.)
     const overviewFolderId = activeFileTab.folderId ?? undefined
+    const overviewRepoPath = activeFileTab.repoPath ?? undefined
     const handleOpenDiff = async (path: string) => {
       if (diffListContext.kind === "commit") {
         await openCommitDiff(diffListContext.commitHash, path, undefined, {
           folderId: overviewFolderId,
+          repoPath: overviewRepoPath,
         })
         return
       }
@@ -1853,11 +1855,15 @@ function FileWorkspacePanelBody() {
       if (diffListContext.kind === "branch") {
         await openBranchDiff(diffListContext.branch, path, {
           folderId: overviewFolderId,
+          repoPath: overviewRepoPath,
         })
         return
       }
 
-      await openWorkingTreeDiff(path, { folderId: overviewFolderId })
+      await openWorkingTreeDiff(path, {
+        folderId: overviewFolderId,
+        repoPath: overviewRepoPath,
+      })
     }
 
     const diffListColdLoad =
@@ -1879,11 +1885,14 @@ function FileWorkspacePanelBody() {
             badge={badge}
             description={description}
             onOpenDiff={handleOpenDiff}
-            openFilePreview={(path) =>
-              // Rows belong to the overview tab's folder — never the
-              // active workspace folder.
-              openFilePreview(path, { folderId: overviewFolderId })
-            }
+            openFilePreview={(path) => {
+              // Rows belong to the overview tab's folder (or nested repo) —
+              // never the active workspace folder.
+              const targetPath = overviewRepoPath
+                ? `${overviewRepoPath.replace(/[\\/]+$/, "")}/${path.replace(/^[\\/]+/, "")}`
+                : path
+              return openFilePreview(targetPath, { folderId: overviewFolderId })
+            }}
           />
         )}
       </div>

@@ -13,6 +13,10 @@ import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { getFolder } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  getPathBasename,
+  resolveScopedWindowRepoPath,
+} from "@/lib/workspace-git-repos"
 import type { FolderDetail } from "@/lib/types"
 import { RemoteConnectionGate } from "@/contexts/remote-connection-context"
 
@@ -43,6 +47,7 @@ function PushPageInner() {
   }, [])
 
   const folderId = Number(searchParams.get("folderId") ?? "0")
+  const requestedRepoPath = searchParams.get("repoPath")?.trim() || null
   const normalizedFolderId = Number.isFinite(folderId) ? folderId : 0
   // Set when the window was opened for a specific branch (the branch selector's
   // per-branch push); absent means "whatever is checked out".
@@ -82,7 +87,14 @@ function PushPageInner() {
     }
   }, [hasValidFolderId, normalizedFolderId])
 
-  const pageTitle = folder ? `${t("title")} · ${folder.name}` : t("title")
+  const effectivePath = folder
+    ? resolveScopedWindowRepoPath(folder.path, requestedRepoPath)
+    : ""
+  const displayName =
+    folder && effectivePath !== folder.path
+      ? getPathBasename(effectivePath)
+      : (folder?.name ?? "")
+  const pageTitle = folder ? `${t("title")} · ${displayName}` : t("title")
 
   useEffect(() => {
     document.title = `${pageTitle} - codeg`
@@ -94,7 +106,7 @@ function PushPageInner() {
         center={
           <div className="text-sm font-semibold tracking-tight">
             {t("title")}
-            {hasValidFolderId && folder ? ` · ${folder.name}` : ""}
+            {hasValidFolderId && folder ? ` · ${displayName}` : ""}
           </div>
         }
       />
@@ -114,8 +126,8 @@ function PushPageInner() {
           </div>
         ) : folder ? (
           <PushWorkspace
-            folderPath={folder.path}
-            folderName={folder.name}
+            folderPath={effectivePath}
+            folderName={displayName}
             folderId={folder.id}
             initialBranch={initialBranch}
             onPushed={closeWindow}

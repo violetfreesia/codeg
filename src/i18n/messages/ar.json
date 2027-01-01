@@ -4474,6 +4474,18 @@
     },
     "toasts": {
       "cloneFailed": "فشل استنساخ المستودع"
+    },
+    "multiRepo": {
+      "selectRepo": "اختر المستودع",
+      "allReposCount": "كل المستودعات ({count})",
+      "searchReposPlaceholder": "تصفية المستودعات...",
+      "noMatchingRepos": "لا توجد مستودعات مطابقة",
+      "repoActions": "إجراءات {name}",
+      "quickCommitHere": "تثبيت سريع",
+      "committingTo": "التثبيت إلى {name}",
+      "dirtyReposSummary": "{dirty} / {total} متغيّرة",
+      "allCleanSummary": "{total} نظيفة",
+      "cleanReposSection": "مستودعات بدون تغييرات ({count})"
     }
   },
   "ProjectBoot": {

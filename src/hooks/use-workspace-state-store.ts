@@ -8,11 +8,13 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { subscribe } from "@/lib/platform"
+import { setCachedWorkspaceNestedRepos } from "@/lib/workspace-git-repos"
 import type {
   FileTreeNode,
   WorkspaceDelta,
   WorkspaceDeltaEnvelope,
   WorkspaceGitEntry,
+  WorkspaceNestedRepo,
   WorkspaceSnapshotResponse,
   WorkspaceStateEvent,
 } from "@/lib/types"
@@ -43,6 +45,7 @@ export interface WorkspaceStateView {
   health: WorkspaceHealth
   tree: FileTreeNode[]
   git: WorkspaceGitEntry[]
+  nestedRepos: WorkspaceNestedRepo[]
   error: string | null
   degraded: boolean
   isGitRepo: boolean
@@ -84,6 +87,7 @@ const EMPTY_STATE: WorkspaceStateView = {
   health: "healthy",
   tree: [],
   git: [],
+  nestedRepos: [],
   error: null,
   degraded: false,
   isGitRepo: true,
@@ -102,6 +106,9 @@ function applyDeltaToState(
       return { ...state, tree: delta.nodes }
     case "git_replace":
       return { ...state, git: delta.entries }
+    case "nested_repos_replace":
+      setCachedWorkspaceNestedRepos(state.rootPath, delta.repos)
+      return { ...state, nestedRepos: delta.repos }
     case "meta":
       return state
   }
@@ -132,6 +139,8 @@ function applySnapshot(
     if (snapshot.seq < state.seq) {
       return state
     }
+    const nestedRepos = snapshot.nested_repos ?? []
+    setCachedWorkspaceNestedRepos(snapshot.root_path, nestedRepos)
     return {
       rootPath: snapshot.root_path,
       seq: snapshot.seq,
@@ -139,6 +148,7 @@ function applySnapshot(
       health: "healthy",
       tree: snapshot.tree_snapshot ?? [],
       git: snapshot.git_snapshot ?? [],
+      nestedRepos,
       error: null,
       degraded: snapshot.degraded,
       isGitRepo: snapshot.is_git_repo,
@@ -158,8 +168,14 @@ function applySnapshot(
     next = applyDeltaEnvelope(next, envelope)
   }
 
+  const nextNestedRepos = snapshot.nested_repos ?? next.nestedRepos
+  setCachedWorkspaceNestedRepos(
+    next.rootPath || snapshot.root_path,
+    nextNestedRepos
+  )
   return {
     ...next,
+    nestedRepos: nextNestedRepos,
     seq: Math.max(next.seq, snapshot.seq),
     version: snapshot.version,
     health: "healthy",

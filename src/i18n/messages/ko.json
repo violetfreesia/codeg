@@ -4474,6 +4474,18 @@
     },
     "toasts": {
       "cloneFailed": "저장소 클론에 실패했습니다"
+    },
+    "multiRepo": {
+      "selectRepo": "저장소 선택",
+      "allReposCount": "모든 저장소 ({count})",
+      "searchReposPlaceholder": "저장소 필터링...",
+      "noMatchingRepos": "일치하는 저장소가 없습니다",
+      "repoActions": "{name} 작업",
+      "quickCommitHere": "빠른 커밋",
+      "committingTo": "{name}에 커밋",
+      "dirtyReposSummary": "{dirty} / {total} 변경됨",
+      "allCleanSummary": "{total}개 변경 없음",
+      "cleanReposSection": "변경 없는 저장소 ({count})"
     }
   },
   "ProjectBoot": {

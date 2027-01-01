@@ -94,6 +94,11 @@ import { GitLogCommitMessage } from "@/components/layout/git-log-commit-message"
 import { GitLogBranchFilterList } from "@/components/layout/git-log-branch-filter-list"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
 import { RemoteManageDialog } from "@/components/layout/remote-manage-dialog"
+import { NestedRepoPicker } from "@/components/layout/nested-repo-picker"
+import {
+  getStoredActiveRepoRelPath,
+  setStoredActiveRepoRelPath,
+} from "@/lib/workspace-git-repos"
 import { subscribe } from "@/lib/platform"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -1196,6 +1201,7 @@ function AuthorFilter({
 }
 
 function LogHeader({
+  repoPicker,
   branchList,
   currentBranch,
   selectedBranch,
@@ -1209,6 +1215,7 @@ function LogHeader({
   isMobile,
   actions,
 }: {
+  repoPicker?: ReactNode
   branchList: GitBranchList
   currentBranch: string | null
   selectedBranch: string | null
@@ -1242,6 +1249,7 @@ function LogHeader({
         isMobile ? "border-border py-2" : "h-10 border-border/50"
       )}
     >
+      {repoPicker}
       {/* Branch selector + author filter sit together at the leading edge; the
           actions menu — the header's only button, refresh included — is pushed
           to the trailing rim with ml-auto (-mr-1 puts that rim on the header's
@@ -1290,7 +1298,32 @@ export function GitLogTab() {
   const folderStale = activeFolder?.id !== folder?.id
   const { openCommitDiff, openFilePreview } = useWorkspaceActions()
   const workspaceState = useWorkspaceStateStore(folder?.path ?? null)
-  const isGitRepo = workspaceState.isGitRepo
+  const nestedRepos = workspaceState.nestedRepos
+  const isMultiRepo = !workspaceState.isGitRepo && nestedRepos.length > 0
+  const [selectedRepoByRoot, setSelectedRepoByRoot] = useState<
+    Record<string, string>
+  >({})
+  const activeNestedRepo = useMemo(() => {
+    if (!isMultiRepo || !folder?.path) return null
+    const explicit = selectedRepoByRoot[folder.path]
+    if (explicit) {
+      const found = nestedRepos.find((repo) => repo.rel_path === explicit)
+      if (found) return found
+    }
+    const stored = getStoredActiveRepoRelPath(folder.path, nestedRepos)
+    return (
+      (stored
+        ? nestedRepos.find((repo) => repo.rel_path === stored)
+        : undefined) ??
+      nestedRepos[0] ??
+      null
+    )
+  }, [folder?.path, isMultiRepo, nestedRepos, selectedRepoByRoot])
+
+  const effectiveRepoPath = isMultiRepo
+    ? (activeNestedRepo?.abs_path ?? null)
+    : (folder?.path ?? null)
+  const isGitRepo = workspaceState.isGitRepo || isMultiRepo
   const [entries, setEntries] = useState<GitLogEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -1314,7 +1347,7 @@ export function GitLogTab() {
     current: string | null
   } | null>(null)
   const visibleBranchMetadata =
-    !folderStale && branchMetadata?.path === folder?.path
+    !folderStale && branchMetadata?.path === effectiveRepoPath
       ? branchMetadata
       : null
   const branchList = visibleBranchMetadata?.list ?? EMPTY_BRANCH_LIST
@@ -1341,7 +1374,7 @@ export function GitLogTab() {
   // it re-renders in place, so fetchLog below is computed with the restored
   // values. Reading localStorage here is a pure, idempotent read.
   const [selectionFolder, setSelectionFolder] = useState<string | null>(null)
-  const currentSelectionPath = folder?.path ?? null
+  const currentSelectionPath = effectiveRepoPath
   if (currentSelectionPath !== selectionFolder) {
     setSelectionFolder(currentSelectionPath)
     const restored = currentSelectionPath
@@ -1411,8 +1444,8 @@ export function GitLogTab() {
   // Always the latest folder path, so an in-flight gitCurrentUser() from a
   // previous folder can be discarded if it resolves after a switch (see
   // refreshCurrentUser).
-  const folderPathRef = useRef(folder?.path ?? null)
-  folderPathRef.current = folder?.path ?? null
+  const folderPathRef = useRef(effectiveRepoPath)
+  folderPathRef.current = effectiveRepoPath
   // Bumped ONLY when the per-commit file maps are cleared (a non-inline full
   // reload / folder switch). fetchCommitFiles captures it so a request from a
   // superseded view discards its loading/error/data writes — preventing a stale
@@ -1444,33 +1477,33 @@ export function GitLogTab() {
     [t]
   )
   const folderName = useMemo(() => {
-    const path = folder?.path ?? ""
+    const path = effectiveRepoPath ?? ""
     const parts = path.split(/[\\/]/).filter(Boolean)
     return (parts[parts.length - 1] ?? path) || t("workspace")
-  }, [folder?.path, t])
+  }, [effectiveRepoPath, t])
 
   const handleBranchChange = useCallback(
     (branch: string | null) => {
       setSelectedBranch(branch)
       // Persist the pick (paired with the current author) so the tab restores it
       // the next time this folder is opened.
-      if (folder?.path) {
-        saveSelection(folder.path, { branch, author: selectedAuthor })
+      if (effectiveRepoPath) {
+        saveSelection(effectiveRepoPath, { branch, author: selectedAuthor })
       }
     },
-    [folder?.path, selectedAuthor]
+    [effectiveRepoPath, selectedAuthor]
   )
 
   const handleAuthorChange = useCallback(
     (author: string | null) => {
       setSelectedAuthor(author)
-      if (folder?.path) {
+      if (effectiveRepoPath) {
         // Persist the pick (paired with the current branch) so it restores the
         // next time this folder is opened.
-        saveSelection(folder.path, { branch: selectedBranch, author })
+        saveSelection(effectiveRepoPath, { branch: selectedBranch, author })
         // Remember the chosen author so it surfaces in the dropdown next time.
         if (author) {
-          const path = folder.path
+          const path = effectiveRepoPath
           setRecentAuthors((prev) => {
             const next = addRecentAuthor(prev, author)
             saveRecentAuthors(path, next)
@@ -1479,27 +1512,27 @@ export function GitLogTab() {
         }
       }
     },
-    [folder?.path, selectedBranch]
+    [effectiveRepoPath, selectedBranch]
   )
 
   const handleRemoveRecent = useCallback(
     (name: string) => {
-      if (!folder?.path) return
-      const path = folder.path
+      if (!effectiveRepoPath) return
+      const path = effectiveRepoPath
       setRecentAuthors((prev) => {
         const next = removeRecentAuthor(prev, name)
         saveRecentAuthors(path, next)
         return next
       })
     },
-    [folder?.path]
+    [effectiveRepoPath]
   )
 
   // Current user (`git config user.name`) for the "me" quick-pick. Cheap — no
   // history walk. Guards on the live folder path so a slow response from a
   // previous folder can't overwrite the current folder's value after a switch.
   const refreshCurrentUser = useCallback(async () => {
-    const path = folder?.path
+    const path = effectiveRepoPath
     if (!path) return
     try {
       const me = await gitCurrentUser(path)
@@ -1509,10 +1542,10 @@ export function GitLogTab() {
       if (folderPathRef.current !== path) return
       setMeName(null)
     }
-  }, [folder?.path])
+  }, [effectiveRepoPath])
 
   const refreshBranches = useCallback(async () => {
-    const path = folder?.path
+    const path = effectiveRepoPath
     if (!path) return
     const seq = ++branchRefreshSeqRef.current
     try {
@@ -1554,7 +1587,7 @@ export function GitLogTab() {
       // Keep the last successful metadata for this path. The sequence above
       // still invalidates older in-flight requests when the latest one fails.
     }
-  }, [folder?.path])
+  }, [effectiveRepoPath])
 
   // Fetch branches on mount and when git presence flips — the preflight
   // check in `git_list_all_branches` would short-circuit on non-git folders
@@ -1576,14 +1609,17 @@ export function GitLogTab() {
 
   // Load the per-folder recently-filtered authors when the folder changes.
   useEffect(() => {
-    setRecentAuthors(folder?.path ? loadRecentAuthors(folder.path) : [])
-  }, [folder?.path])
+    setRecentAuthors(
+      effectiveRepoPath ? loadRecentAuthors(effectiveRepoPath) : []
+    )
+  }, [effectiveRepoPath])
 
   const fetchCommitBranches = useCallback(
     async (fullHash: string) => {
-      if (!folder?.path) return
+      if (!effectiveRepoPath) return
       if (branchesByCommit[fullHash] || branchesLoading[fullHash]) return
 
+      const gen = filesGenRef.current
       setBranchesLoading((prev) => ({ ...prev, [fullHash]: true }))
       setBranchesError((prev) => {
         if (!prev[fullHash]) return prev
@@ -1593,18 +1629,22 @@ export function GitLogTab() {
       })
 
       try {
-        const branches = await gitCommitBranches(folder.path, fullHash)
+        const branches = await gitCommitBranches(effectiveRepoPath, fullHash)
+        if (gen !== filesGenRef.current) return
         setBranchesByCommit((prev) => ({ ...prev, [fullHash]: branches }))
       } catch (e) {
+        if (gen !== filesGenRef.current) return
         setBranchesError((prev) => ({
           ...prev,
           [fullHash]: toErrorMessage(e),
         }))
       } finally {
-        setBranchesLoading((prev) => ({ ...prev, [fullHash]: false }))
+        if (gen === filesGenRef.current) {
+          setBranchesLoading((prev) => ({ ...prev, [fullHash]: false }))
+        }
       }
     },
-    [branchesByCommit, branchesLoading, folder?.path]
+    [branchesByCommit, branchesLoading, effectiveRepoPath]
   )
 
   // Lazy-load a commit's file changes on expand (git_log runs with
@@ -1615,7 +1655,7 @@ export function GitLogTab() {
   // refresh does NOT bump the gen, so a pending request still settles normally.
   const fetchCommitFiles = useCallback(
     async (fullHash: string) => {
-      if (!folder?.path) return
+      if (!effectiveRepoPath) return
       if (filesByCommit[fullHash] || filesLoading[fullHash]) return
 
       const clearError = (prev: Record<string, string>) => {
@@ -1630,7 +1670,7 @@ export function GitLogTab() {
       setFilesError(clearError)
 
       try {
-        const files = await gitCommitFiles(folder.path, fullHash)
+        const files = await gitCommitFiles(effectiveRepoPath, fullHash)
         if (gen !== filesGenRef.current) return
         setFilesByCommit((prev) => ({ ...prev, [fullHash]: files }))
         // Clear any prior error so a stale error can't mask loaded files.
@@ -1644,14 +1684,14 @@ export function GitLogTab() {
         }
       }
     },
-    [filesByCommit, filesLoading, folder?.path]
+    [filesByCommit, filesLoading, effectiveRepoPath]
   )
 
   const fetchLog = useCallback(
     async (options?: { inline?: boolean; branch?: string | null }) => {
       const inline = options?.inline ?? false
       const branch = options?.branch ?? selectedBranch
-      if (!folder?.path) return
+      if (!effectiveRepoPath) return
       if (inline) {
         setRefreshing(true)
       } else {
@@ -1681,7 +1721,7 @@ export function GitLogTab() {
         // skip file stats (withFiles=false) for speed; a commit's files load
         // lazily on expand.
         const result = await gitLog(
-          folder.path,
+          effectiveRepoPath,
           PAGE_SIZE,
           branch ?? undefined,
           undefined,
@@ -1746,12 +1786,12 @@ export function GitLogTab() {
         }
       }
     },
-    [folder?.path, selectedBranch, selectedAuthor]
+    [effectiveRepoPath, selectedBranch, selectedAuthor]
   )
 
   useEffect(() => {
     setNotAGitRepo(false)
-  }, [folder?.path])
+  }, [effectiveRepoPath])
 
   const handleRefresh = useCallback(() => {
     void fetchLog({ inline: true })
@@ -1770,7 +1810,7 @@ export function GitLogTab() {
   // live length/flags from refs; a generation mismatch means a page-0 reload
   // (refresh / branch switch) superseded us, so the result is discarded.
   const loadMore = useCallback(async () => {
-    if (!folder?.path) return
+    if (!effectiveRepoPath) return
     // Bail while a page-0 (re)load is in flight — its result resets the list, so
     // the length captured here would request a wrong offset and drop commits.
     // Single-flight via loadingMoreRef; fetchLog never touches that lock, so this
@@ -1784,7 +1824,7 @@ export function GitLogTab() {
     const skip = entriesRef.current.length
     try {
       const result = await gitLog(
-        folder.path,
+        effectiveRepoPath,
         PAGE_SIZE,
         selectedBranch ?? undefined,
         undefined,
@@ -1810,7 +1850,7 @@ export function GitLogTab() {
       loadingMoreRef.current = false
       setLoadingMore(false)
     }
-  }, [folder?.path, selectedBranch, selectedAuthor])
+  }, [effectiveRepoPath, selectedBranch, selectedAuthor])
 
   // virtua reports the scroll offset each frame; fetch the next page once the
   // window nears the estimated end.
@@ -1842,11 +1882,12 @@ export function GitLogTab() {
 
   const handleCreateBranchFromCommit = useCallback(async () => {
     const name = newBranchName.trim()
-    if (!folder?.path || !newBranchTarget || !name || creatingBranch) return
+    if (!effectiveRepoPath || !newBranchTarget || !name || creatingBranch)
+      return
 
     setCreatingBranch(true)
     try {
-      await gitNewBranch(folder.path, name, newBranchTarget.fullHash)
+      await gitNewBranch(effectiveRepoPath, name, newBranchTarget.fullHash)
       setNewBranchTarget(null)
       setNewBranchName("")
       // `checkout -b` also switched to the new branch: refresh branch metadata
@@ -1875,8 +1916,8 @@ export function GitLogTab() {
     }
   }, [
     creatingBranch,
+    effectiveRepoPath,
     fetchLog,
-    folder?.path,
     newBranchName,
     newBranchTarget,
     refreshBranches,
@@ -1903,7 +1944,7 @@ export function GitLogTab() {
 
   const handleResetCurrentBranchToCommit = useCallback(async () => {
     if (
-      !folder?.path ||
+      !effectiveRepoPath ||
       !currentBranch ||
       !resetTarget ||
       !isResetAllowed ||
@@ -1914,10 +1955,10 @@ export function GitLogTab() {
 
     setResetting(true)
     try {
-      await gitReset(folder.path, resetTarget.fullHash, resetMode)
+      await gitReset(effectiveRepoPath, resetTarget.fullHash, resetMode)
       await refreshBranches()
       await fetchLog({ inline: true })
-      if (folder.id) {
+      if (folder?.id) {
         void emitEvent("folder://git-branch-changed", {
           folder_id: folder.id,
         })
@@ -1940,8 +1981,8 @@ export function GitLogTab() {
     }
   }, [
     currentBranch,
+    effectiveRepoPath,
     fetchLog,
-    folder?.path,
     folder?.id,
     isResetAllowed,
     refreshBranches,
@@ -1952,7 +1993,7 @@ export function GitLogTab() {
   ])
 
   useEffect(() => {
-    if (!folder?.path) return
+    if (!effectiveRepoPath) return
     // Only fetch when workspaceState says we're in a git repo. When it flips
     // (user runs `git init` / deletes `.git` externally), this effect re-runs
     // and either re-fetches or clears the log to stay aligned with the other
@@ -1965,7 +2006,7 @@ export function GitLogTab() {
       return
     }
     void fetchLog()
-  }, [folder?.path, isGitRepo, fetchLog])
+  }, [effectiveRepoPath, isGitRepo, fetchLog])
 
   // What to run when a git event for the active folder arrives. Held in a ref so
   // the subscription effect below can depend only on `folder` — NOT on fetchLog /
@@ -1998,37 +2039,37 @@ export function GitLogTab() {
   // detached (a detached HEAD has no name, so branch↔detached and
   // detached→another-commit checkouts would otherwise be invisible). null while
   // the folder is unpolled / not a repo — never compared against.
-  const polledHeadSignature =
-    polledHead?.is_repo === true
+  const polledHeadSignature = isMultiRepo
+    ? activeNestedRepo
+      ? (activeNestedRepo.branch ?? activeNestedRepo.short_sha)
+      : null
+    : polledHead?.is_repo === true
       ? (polledHead.branch ?? polledHead.short_sha)
       : null
   const lastPolledHeadRef = useRef<{
-    folderId: number
+    scopeKey: string
     signature: string | null
   } | null>(null)
   useEffect(() => {
-    const folderId = folder?.id ?? null
-    if (folderId == null) {
+    const scopeKey = effectiveRepoPath ?? ""
+    if (!scopeKey) {
       lastPolledHeadRef.current = null
       return
     }
     const prev = lastPolledHeadRef.current
-    lastPolledHeadRef.current = { folderId, signature: polledHeadSignature }
-    // First reading for this folder (mount / folder switch): there is nothing to
-    // compare against, and the folder's own load already fetched current state.
-    if (!prev || prev.folderId !== folderId) return
+    lastPolledHeadRef.current = { scopeKey, signature: polledHeadSignature }
+    // First reading for this scope (mount / folder or repo switch): nothing to
+    // compare against; the scope's own load already fetched current state.
+    if (!prev || prev.scopeKey !== scopeKey) return
     if (
       polledHeadSignature === null ||
       prev.signature === polledHeadSignature
     ) {
       return
     }
-    // Only the HEAD view is dynamic — every other selection pins a fixed ref.
-    // Recording above stays unconditional so a filter change never compares
-    // against a signature from several checkouts ago.
     if (folderStale || !isHeadFilter(selectedBranch)) return
     onGitEventRef.current()
-  }, [folder?.id, polledHeadSignature, folderStale, selectedBranch])
+  }, [effectiveRepoPath, polledHeadSignature, folderStale, selectedBranch])
 
   // Refresh branches & log on branch change, commit, or push. Keyed on the
   // numeric folder id (not the folder object) so a same-id object replacement
@@ -2051,8 +2092,50 @@ export function GitLogTab() {
   const gitActions = useGitQuickActions({
     folderId,
     folderPath: folder?.path ?? null,
-    onCompleted: () => onGitEventRef.current(),
+    repoPath: isMultiRepo ? effectiveRepoPath : null,
+    onCompleted: () => {
+      onGitEventRef.current()
+      if (isMultiRepo) {
+        void workspaceState.requestResync("git_action:log_quick_action")
+      }
+    },
   })
+
+  const openScopedCommitDiff = useCallback(
+    (commit: string, path?: string, message?: string) =>
+      openCommitDiff(commit, path, message, {
+        folderId: folder?.id,
+        repoPath: isMultiRepo ? (effectiveRepoPath ?? undefined) : undefined,
+      }),
+    [effectiveRepoPath, folder?.id, isMultiRepo, openCommitDiff]
+  )
+
+  const openScopedFilePreview = useCallback(
+    (path: string) => {
+      const targetPath =
+        isMultiRepo && activeNestedRepo
+          ? `${activeNestedRepo.rel_path}/${path}`
+          : path
+      return openFilePreview(targetPath, { folderId: folder?.id })
+    },
+    [activeNestedRepo, folder?.id, isMultiRepo, openFilePreview]
+  )
+
+  const repoPickerNode =
+    isMultiRepo && folder ? (
+      <NestedRepoPicker
+        repos={nestedRepos}
+        value={activeNestedRepo?.rel_path ?? null}
+        onChange={(relPath) => {
+          setSelectedRepoByRoot((prev) => ({
+            ...prev,
+            [folder.path]: relPath,
+          }))
+          setStoredActiveRepoRelPath(folder.path, relPath)
+        }}
+        disabled={folderStale}
+      />
+    ) : null
 
   useEffect(() => {
     if (folderId == null) return
@@ -2118,15 +2201,15 @@ export function GitLogTab() {
   // reopen re-reads the list asynchronously, so a Save landing before that read
   // resolves would delete/rewrite B's remotes from A's drafts. Remounting drops
   // the drafts with the folder they belong to.
-  const remoteManageDialog = (
+  const remoteManageDialog = effectiveRepoPath ? (
     <RemoteManageDialog
-      key={folder.path}
+      key={effectiveRepoPath}
       open={manageRemotesOpen}
       onOpenChange={setManageRemotesOpen}
-      folderPath={folder.path}
+      folderPath={effectiveRepoPath}
       onSaved={() => onGitEventRef.current()}
     />
-  )
+  ) : null
 
   // `folderStale`: skeleton over the previous folder's commits while the deferred
   // render catches up to the switch (see the declaration above).
@@ -2134,6 +2217,7 @@ export function GitLogTab() {
     return (
       <div className="flex h-full min-h-0 flex-col">
         <LogHeader
+          repoPicker={repoPickerNode}
           branchList={branchList}
           currentBranch={currentBranch}
           selectedBranch={selectedBranch}
@@ -2141,7 +2225,7 @@ export function GitLogTab() {
           meName={meName}
           recentAuthors={recentAuthors}
           selectedAuthor={selectedAuthor}
-          folderPath={folder?.path ?? null}
+          folderPath={effectiveRepoPath}
           onAuthorChange={handleAuthorChange}
           onRemoveRecent={handleRemoveRecent}
           isMobile={isMobile}
@@ -2200,6 +2284,7 @@ export function GitLogTab() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <LogHeader
+        repoPicker={repoPickerNode}
         branchList={branchList}
         currentBranch={currentBranch}
         selectedBranch={selectedBranch}
@@ -2207,7 +2292,7 @@ export function GitLogTab() {
         meName={meName}
         recentAuthors={recentAuthors}
         selectedAuthor={selectedAuthor}
-        folderPath={folder?.path ?? null}
+        folderPath={effectiveRepoPath}
         onAuthorChange={handleAuthorChange}
         onRemoveRecent={handleRemoveRecent}
         isMobile={isMobile}
@@ -2459,8 +2544,10 @@ export function GitLogTab() {
                                         commitHash={entry.full_hash}
                                         files={commitFiles}
                                         folderName={folderName}
-                                        onOpenCommitDiff={openCommitDiff}
-                                        onOpenFilePreview={openFilePreview}
+                                        onOpenCommitDiff={openScopedCommitDiff}
+                                        onOpenFilePreview={
+                                          openScopedFilePreview
+                                        }
                                       />
                                     ) : (
                                       <div className="space-y-1">
@@ -2519,7 +2606,7 @@ export function GitLogTab() {
                             </ContextMenuItem>
                             <ContextMenuItem
                               onSelect={() => {
-                                void openCommitDiff(
+                                void openScopedCommitDiff(
                                   entry.full_hash,
                                   undefined,
                                   entry.message

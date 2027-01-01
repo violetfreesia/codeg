@@ -90,6 +90,13 @@ pub async fn git_list_all_branches(
     Ok(Json(result))
 }
 
+pub async fn list_workspace_git_repos(
+    Json(params): Json<PathParams>,
+) -> Result<Json<Vec<crate::git_repo::WorkspaceNestedRepo>>, AppCommandError> {
+    let result = folder_commands::list_workspace_git_repos(params.path).await?;
+    Ok(Json(result))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommitBranchesParams {

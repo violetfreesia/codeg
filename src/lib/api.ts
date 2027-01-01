@@ -20,6 +20,7 @@ import { openAppPath, opensAppPagesInPlace } from "./relay/open-app-path"
 import { randomUUID } from "./utils"
 import { getCurrentEffectiveAppLocale } from "./i18n"
 import { openInMobileSettings } from "./mobile-settings-opener"
+import { repoPathWindowKeySuffix } from "./workspace-git-repos"
 import {
   DEFAULT_FORGE_COMMENT_PAGE_SIZE,
   DEFAULT_FORGE_FILES_PAGE_SIZE,
@@ -266,6 +267,7 @@ import type {
   FileEditContent,
   FileSaveResult,
   WorkspaceSnapshotResponse,
+  WorkspaceNestedRepo,
   GitLogResult,
   GitLogFileChange,
   AvailableTerminalShells,
@@ -3888,6 +3890,12 @@ export async function getGitHead(path: string): Promise<GitHeadInfo> {
   return getTransport().call("get_git_head", { path })
 }
 
+export async function listWorkspaceGitRepos(
+  path: string
+): Promise<WorkspaceNestedRepo[]> {
+  return getTransport().call("list_workspace_git_repos", { path })
+}
+
 export async function gitInit(path: string): Promise<void> {
   return getTransport().call("git_init", { path })
 }
@@ -4206,9 +4214,11 @@ async function openAppWindow(
 export async function openMergeWindow(
   folderId: number,
   operation: string,
-  upstreamCommit?: string | null
+  upstreamCommit?: string | null,
+  repoPath?: string | null
 ): Promise<void> {
   const locale = getCurrentEffectiveAppLocale()
+  const normalizedRepoPath = repoPath?.trim() || null
   if (isDesktop()) {
     return getShellTransport().call("open_merge_window", {
       folderId,
@@ -4216,31 +4226,41 @@ export async function openMergeWindow(
       upstreamCommit: upstreamCommit ?? null,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
+      repoPath: normalizedRepoPath,
     })
   }
-  return openAppWindow(`merge-${folderId}`, () =>
+  const suffix = repoPathWindowKeySuffix(normalizedRepoPath)
+  return openAppWindow(`merge-${folderId}${suffix}`, () =>
     getTransport().call<{ path: string }>("open_merge_window", {
       folderId,
       operation,
       upstreamCommit: upstreamCommit ?? null,
       locale,
+      repoPath: normalizedRepoPath,
     })
   )
 }
 
-export async function openStashWindow(folderId: number): Promise<void> {
+export async function openStashWindow(
+  folderId: number,
+  repoPath?: string | null
+): Promise<void> {
   const locale = getCurrentEffectiveAppLocale()
+  const normalizedRepoPath = repoPath?.trim() || null
   if (isDesktop()) {
     return getShellTransport().call("open_stash_window", {
       folderId,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
+      repoPath: normalizedRepoPath,
     })
   }
-  return openAppWindow(`stash-${folderId}`, () =>
+  const suffix = repoPathWindowKeySuffix(normalizedRepoPath)
+  return openAppWindow(`stash-${folderId}${suffix}`, () =>
     getTransport().call<{ path: string }>("open_stash_window", {
       folderId,
       locale,
+      repoPath: normalizedRepoPath,
     })
   )
 }
@@ -4248,25 +4268,30 @@ export async function openStashWindow(folderId: number): Promise<void> {
 /** `branch` preselects the push target; omitted means the checked-out branch. */
 export async function openPushWindow(
   folderId: number,
-  branch?: string | null
+  branch?: string | null,
+  repoPath?: string | null
 ): Promise<void> {
   const locale = getCurrentEffectiveAppLocale()
+  const normalizedRepoPath = repoPath?.trim() || null
   if (isDesktop()) {
     return getShellTransport().call("open_push_window", {
       folderId,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
       branch: branch ?? null,
+      repoPath: normalizedRepoPath,
     })
   }
   // Reusing the window NAME navigates an already-open push window to the new
   // URL, so the preselected branch applies there too (the desktop path gets the
   // same effect from the `push://retarget-branch` event).
-  return openAppWindow(`push-${folderId}`, () =>
+  const suffix = repoPathWindowKeySuffix(normalizedRepoPath)
+  return openAppWindow(`push-${folderId}${suffix}`, () =>
     getTransport().call<{ path: string }>("open_push_window", {
       folderId,
       locale,
       branch: branch ?? null,
+      repoPath: normalizedRepoPath,
     })
   )
 }
@@ -4854,19 +4879,26 @@ export async function resolveWorktreeFolder(
   return getTransport().call("resolve_worktree_folder", { repoPath, branch })
 }
 
-export async function openCommitWindow(folderId: number): Promise<void> {
+export async function openCommitWindow(
+  folderId: number,
+  repoPath?: string | null
+): Promise<void> {
   const locale = getCurrentEffectiveAppLocale()
+  const normalizedRepoPath = repoPath?.trim() || null
   if (isDesktop()) {
     return getShellTransport().call("open_commit_window", {
       folderId,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
+      repoPath: normalizedRepoPath,
     })
   }
-  return openAppWindow(`commit-${folderId}`, () =>
+  const suffix = repoPathWindowKeySuffix(normalizedRepoPath)
+  return openAppWindow(`commit-${folderId}${suffix}`, () =>
     getTransport().call<{ path: string }>("open_commit_window", {
       folderId,
       locale,
+      repoPath: normalizedRepoPath,
     })
   )
 }

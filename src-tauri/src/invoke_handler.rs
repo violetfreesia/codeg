@@ -302,6 +302,7 @@ mod group_06 {
         crate::commands::folders::clone_repository,
         crate::commands::folders::get_git_branch,
         crate::commands::folders::get_git_head,
+        crate::commands::folders::list_workspace_git_repos,
         crate::commands::folders::git_init,
         crate::commands::folders::git_pull,
         crate::commands::folders::git_start_pull_merge,

@@ -8211,9 +8211,20 @@ export interface WorkspaceGitEntry {
   deletions: number
 }
 
+export interface WorkspaceNestedRepo {
+  rel_path: string
+  abs_path: string
+  name: string
+  branch: string | null
+  detached: boolean
+  short_sha: string | null
+  is_worktree: boolean
+}
+
 export type WorkspaceDelta =
   | { kind: "tree_replace"; nodes: FileTreeNode[] }
   | { kind: "git_replace"; entries: WorkspaceGitEntry[] }
+  | { kind: "nested_repos_replace"; repos: WorkspaceNestedRepo[] }
   | { kind: "meta"; reason: string }
 
 export interface WorkspaceDeltaEnvelope {
@@ -8241,6 +8252,7 @@ export interface WorkspaceSnapshotResponse {
   full: boolean
   tree_snapshot: FileTreeNode[] | null
   git_snapshot: WorkspaceGitEntry[] | null
+  nested_repos?: WorkspaceNestedRepo[]
   deltas: WorkspaceDeltaEnvelope[]
   degraded: boolean
   is_git_repo: boolean

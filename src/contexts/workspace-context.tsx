@@ -49,6 +49,10 @@ import {
 } from "@/lib/file-open-target"
 import { isAbsoluteFilePath } from "@/lib/file-path-display"
 import {
+  getCachedWorkspaceNestedRepos,
+  resolveRepoForWorkspacePath,
+} from "@/lib/workspace-git-repos"
+import {
   batchCloseSlots,
   pushClosedTab,
   snapshotBrowserTab,
@@ -169,6 +173,8 @@ interface FileWorkspaceTabBase {
   // basename), and folder association (watching, git gutter, preview
   // roots) is derived from the path on demand, never stored.
   folderId: number | null
+  /** Optional nested git repo root path when this diff tab targets a child repo. */
+  repoPath?: string | null
   title: string
   description: string | null
   path: string | null
@@ -291,18 +297,23 @@ export interface WorkspaceActionsValue {
     options?: {
       mode?: "auto" | "unified" | "overview"
       folderId?: number
+      repoPath?: string
     }
   ) => Promise<void>
   openBranchDiff: (
     branch: string,
     path?: string,
-    options?: { mode?: "default" | "overview"; folderId?: number }
+    options?: {
+      mode?: "default" | "overview"
+      folderId?: number
+      repoPath?: string
+    }
   ) => Promise<void>
   openCommitDiff: (
     commit: string,
     path?: string,
     message?: string,
-    options?: { folderId?: number }
+    options?: { folderId?: number; repoPath?: string }
   ) => Promise<void>
   openSessionFileDiff: (
     filePath: string,
@@ -602,12 +613,14 @@ function loadingTab(
   title: string,
   description: string | null,
   path: string | null,
-  language: string
+  language: string,
+  repoPath?: string | null
 ): FileWorkspaceTab {
   return {
     id,
     kind,
     folderId,
+    repoPath: repoPath ?? null,
     title,
     description,
     path,
@@ -1131,11 +1144,21 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         useAppWorkspaceStore.getState().allFolders
       )
       if (!owning) return undefined
-      const tracked = await gitIsTracked(owning.rootPath, owning.relPath).catch(
-        () => false
-      )
+      const nestedRepos = getCachedWorkspaceNestedRepos(owning.rootPath)
+      const resolvedNested =
+        nestedRepos.length > 0
+          ? resolveRepoForWorkspacePath(
+              owning.rootPath,
+              nestedRepos,
+              owning.relPath
+            )
+          : null
+      const repoRoot = resolvedNested?.repoPath ?? owning.rootPath
+      const relInRepo = resolvedNested?.relPathInRepo ?? owning.relPath
+      if (!relInRepo) return undefined
+      const tracked = await gitIsTracked(repoRoot, relInRepo).catch(() => false)
       if (!tracked) return undefined
-      return gitShowFile(owning.rootPath, owning.relPath).catch(() => "")
+      return gitShowFile(repoRoot, relInRepo).catch(() => "")
     },
     []
   )
@@ -2580,16 +2603,23 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       options?: {
         mode?: "auto" | "unified" | "overview"
         folderId?: number
+        repoPath?: string
       }
     ) => {
       const target = resolveTargetFolder(options?.folderId)
       if (!target) return
-      const folderPath = target.path
+      const explicitRepoPath = options?.repoPath?.trim() || null
+      const scopedRepoPath =
+        explicitRepoPath && explicitRepoPath !== target.path
+          ? explicitRepoPath
+          : null
+      const folderPath = scopedRepoPath ?? target.path
 
       if (!rawPath) {
         const tabId = buildFileTabId({
           kind: "diff-working-all",
           folderId: target.id,
+          repoPath: scopedRepoPath,
         })
         const title = t("diffTitleWorkspace")
         const description = t("diffDescriptionWorkingTree")
@@ -2600,7 +2630,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           title,
           description,
           null,
-          "diff"
+          "diff",
+          scopedRepoPath
         )
         const decision = beginDiffLoad(seed)
         if (decision.skip) return
@@ -2629,6 +2660,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           kind: "diff-working-overview",
           folderId: target.id,
           path,
+          repoPath: scopedRepoPath,
         })
         const title = t("diffTitleFile", {
           name: fileName(displayPath ?? path),
@@ -2641,7 +2673,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           title,
           description,
           path,
-          "diff"
+          "diff",
+          scopedRepoPath
         )
         const decision = beginDiffLoad(seed)
         if (decision.skip) return
@@ -2665,6 +2698,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           kind: "diff-working-unified",
           folderId: target.id,
           path,
+          repoPath: scopedRepoPath,
         })
         const title = t("diffTitleFile", { name: fileName(path) })
         const description = path
@@ -2675,7 +2709,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           title,
           description,
           path,
-          "diff"
+          "diff",
+          scopedRepoPath
         )
         const decision = beginDiffLoad(seed)
         if (decision.skip) return
@@ -2698,6 +2733,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         kind: "diff-working",
         folderId: target.id,
         path,
+        repoPath: scopedRepoPath,
       })
       const title = t("diffTitleFile", { name: fileName(path) })
       const description = path
@@ -2711,7 +2747,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         title,
         description,
         path,
-        lang
+        lang,
+        scopedRepoPath
       )
       const decision = beginDiffLoad(seed)
       if (decision.skip) return
@@ -2764,11 +2801,20 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     async (
       branch: string,
       rawPath?: string,
-      options?: { mode?: "default" | "overview"; folderId?: number }
+      options?: {
+        mode?: "default" | "overview"
+        folderId?: number
+        repoPath?: string
+      }
     ) => {
       const target = resolveTargetFolder(options?.folderId)
       if (!target) return
-      const folderPath = target.path
+      const explicitRepoPath = options?.repoPath?.trim() || null
+      const scopedRepoPath =
+        explicitRepoPath && explicitRepoPath !== target.path
+          ? explicitRepoPath
+          : null
+      const folderPath = scopedRepoPath ?? target.path
       const targetBranch = branch.trim()
       if (!targetBranch) return
 
@@ -2781,18 +2827,24 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
               folderId: target.id,
               branch: targetBranch,
               path,
+              repoPath: scopedRepoPath,
             })
           : buildFileTabId({
               kind: "diff-branch",
               folderId: target.id,
               branch: targetBranch,
               path,
+              repoPath: scopedRepoPath,
             })
-      const title = path
-        ? t("compareTitleFile", { name: fileName(path) })
+      const displayPath = path === "." ? folderPath : path
+      const title = displayPath
+        ? t("compareTitleFile", { name: fileName(displayPath) })
         : t("compareTitleBranch", { branch: targetBranch })
-      const description = path
-        ? t("compareDescriptionPath", { path, branch: targetBranch })
+      const description = displayPath
+        ? t("compareDescriptionPath", {
+            path: displayPath,
+            branch: targetBranch,
+          })
         : t("compareDescriptionBranch", { branch: targetBranch })
 
       if (mode !== "overview" && path) {
@@ -2805,7 +2857,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           title,
           description,
           path,
-          lang
+          lang,
+          scopedRepoPath
         )
         const decision = beginDiffLoad(seed)
         if (decision.skip) return
@@ -2849,7 +2902,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         title,
         description,
         path,
-        "diff"
+        "diff",
+        scopedRepoPath
       )
       const decision = beginDiffLoad(seed)
       if (decision.skip) return
@@ -2883,17 +2937,23 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       commit: string,
       rawPath?: string,
       message?: string,
-      options?: { folderId?: number }
+      options?: { folderId?: number; repoPath?: string }
     ) => {
       const target = resolveTargetFolder(options?.folderId)
       if (!target) return
-      const folderPath = target.path
+      const explicitRepoPath = options?.repoPath?.trim() || null
+      const scopedRepoPath =
+        explicitRepoPath && explicitRepoPath !== target.path
+          ? explicitRepoPath
+          : null
+      const folderPath = scopedRepoPath ?? target.path
       const path = rawPath ? normalizePath(rawPath) : null
       const tabId = buildFileTabId({
         kind: "diff-commit",
         folderId: target.id,
         commit,
         path,
+        repoPath: scopedRepoPath,
       })
       const title = path
         ? t("diffTitleCommitFile", {
@@ -2915,7 +2975,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           title,
           description,
           path,
-          lang
+          lang,
+          scopedRepoPath
         )
         const decision = beginDiffLoad(seed)
         if (decision.skip) return
@@ -2963,7 +3024,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           title,
           description,
           path,
-          "diff"
+          "diff",
+          scopedRepoPath
         )
         const decision = beginDiffLoad(seed)
         if (decision.skip) return

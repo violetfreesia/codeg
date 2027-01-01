@@ -1,8 +1,16 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import {
   ChevronDown,
+  FolderGit2,
   GitBranch,
   GitCommitHorizontal,
   GitFork,
@@ -37,6 +45,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
+  gitCheckout,
   gitInit,
   gitNewBranch,
   gitWorktreeAdd,
@@ -46,7 +55,15 @@ import {
   gitDeleteBranch,
   gitDeleteRemoteBranch,
   gitRemoveWorktree,
+  listWorkspaceGitRepos,
 } from "@/lib/api"
+import { NestedRepoPicker } from "@/components/layout/nested-repo-picker"
+import {
+  getStoredActiveRepoRelPath,
+  setStoredActiveRepoRelPath,
+} from "@/lib/workspace-git-repos"
+import { getWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
+import type { WorkspaceNestedRepo } from "@/lib/types"
 import { subscribe } from "@/lib/platform"
 import { DirectoryPathInput } from "@/components/shared/directory-path-input"
 import { useSwitchToBranch } from "@/hooks/use-switch-to-branch"
@@ -180,8 +197,103 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   // HEAD has no branch name yet is still a repo whose git operations must
   // remain available (issue #279). Until the first poll resolves `head`, fall
   // back to branch presence so the first-frame behavior is unchanged.
-  const isRepo = head ? head.is_repo : branch !== null
-  const isDetached = !branch && !!head?.detached
+  const isRootRepo = head ? head.is_repo : branch !== null
+  const confirmedNonRootRepo = head?.is_repo === false
+  const [nestedReposState, setNestedReposState] = useState<{
+    path: string
+    repos: WorkspaceNestedRepo[]
+  } | null>(null)
+  const [selectedNestedRepoByPath, setSelectedNestedRepoByPath] = useState<
+    Record<string, string>
+  >({})
+  const folderPathRef = useRef(folderPath)
+  useLayoutEffect(() => {
+    folderPathRef.current = folderPath
+  }, [folderPath])
+  const branchLoadSeqRef = useRef(0)
+
+  const refreshNestedRepos = useCallback(async () => {
+    const targetFolderPath = folderPath
+    if (!targetFolderPath || !confirmedNonRootRepo) return
+    try {
+      const repos = await listWorkspaceGitRepos(targetFolderPath)
+      if (folderPathRef.current !== targetFolderPath) return
+      setNestedReposState({ path: targetFolderPath, repos })
+      setSelectedNestedRepoByPath((prev) => {
+        const current = prev[targetFolderPath]
+        if (current && repos.some((r) => r.rel_path === current)) return prev
+        const next = getStoredActiveRepoRelPath(targetFolderPath, repos)
+        if (!next) return prev
+        return { ...prev, [targetFolderPath]: next }
+      })
+    } catch {
+      if (folderPathRef.current !== targetFolderPath) return
+      setNestedReposState({ path: targetFolderPath, repos: [] })
+    }
+  }, [confirmedNonRootRepo, folderPath])
+
+  useEffect(() => {
+    if (isChatMode || !folderPath || !confirmedNonRootRepo) return
+    let cancelled = false
+    listWorkspaceGitRepos(folderPath)
+      .then((repos) => {
+        if (cancelled) return
+        setNestedReposState({ path: folderPath, repos })
+        setSelectedNestedRepoByPath((prev) => {
+          const current = prev[folderPath]
+          if (current && repos.some((r) => r.rel_path === current)) return prev
+          const next = getStoredActiveRepoRelPath(folderPath, repos)
+          if (!next) return prev
+          return { ...prev, [folderPath]: next }
+        })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setNestedReposState({ path: folderPath, repos: [] })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [confirmedNonRootRepo, folderPath, isChatMode])
+
+  const nestedRepos = useMemo(
+    () =>
+      !isChatMode &&
+      confirmedNonRootRepo &&
+      nestedReposState?.path === folderPath
+        ? nestedReposState.repos
+        : [],
+    [confirmedNonRootRepo, folderPath, isChatMode, nestedReposState]
+  )
+
+  const isMultiRepo = !isRootRepo && nestedRepos.length > 0
+  const selectedNestedRepoRel = folderPath
+    ? (selectedNestedRepoByPath[folderPath] ?? null)
+    : null
+  const activeNestedRepo = useMemo(() => {
+    if (!isMultiRepo) return null
+    if (selectedNestedRepoRel) {
+      const found = nestedRepos.find(
+        (r) => r.rel_path === selectedNestedRepoRel
+      )
+      if (found) return found
+    }
+    return nestedRepos[0] ?? null
+  }, [isMultiRepo, nestedRepos, selectedNestedRepoRel])
+
+  const effectiveRepoPath = isMultiRepo
+    ? (activeNestedRepo?.abs_path ?? folderPath)
+    : folderPath
+  const effectiveBranch = isMultiRepo
+    ? (activeNestedRepo?.branch ?? null)
+    : branch
+  const isRepo = isRootRepo || isMultiRepo
+  const isDetached = isMultiRepo
+    ? Boolean(activeNestedRepo?.detached && !activeNestedRepo?.branch)
+    : !branch && !!head?.detached
+  const effectiveShortSha = isMultiRepo
+    ? (activeNestedRepo?.short_sha ?? null)
+    : (head?.short_sha ?? null)
 
   // Resolve this folder's HEAD ourselves when nothing else has. The workspace
   // polls exactly ONE folder (the active tab's), and the folder row's
@@ -254,7 +366,19 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
     openPushWindow: openPush,
     reportConflict,
     dialogs: gitDialogs,
-  } = useGitQuickActions({ folderId, folderPath })
+  } = useGitQuickActions({
+    folderId,
+    folderPath,
+    repoPath: isMultiRepo ? effectiveRepoPath : null,
+    onCompleted: () => {
+      if (isMultiRepo && folderPath) {
+        void refreshNestedRepos()
+        void getWorkspaceStateStore(folderPath)
+          .requestResync("git_action:branch_dropdown", { ifStarted: true })
+          .catch(() => {})
+      }
+    },
+  })
 
   const worktreeBranchSet = useMemo(
     () => new Set(branchList.worktree_branches),
@@ -290,20 +414,37 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   // tab owns the remotes. The last entry carries no `groupEnd`: the row builder
   // already separates the operation block from the branch tree.
   const operations = useMemo<BranchOperationMeta[]>(
-    () => [
-      { id: "pull", label: t("pullCode") },
-      { id: "fetch", label: t("fetchRemoteBranches"), groupEnd: true },
-      { id: "commit", label: t("openCommitWindow") },
-      { id: "push", label: t("pushCode"), groupEnd: true },
-      { id: "newBranch", label: t("newBranch") },
-      { id: "newWorktree", label: t("newWorktree") },
-    ],
-    [t]
+    () =>
+      isMultiRepo
+        ? [
+            { id: "pull", label: t("pullCode") },
+            { id: "fetch", label: t("fetchRemoteBranches"), groupEnd: true },
+            { id: "commit", label: t("openCommitWindow") },
+            { id: "push", label: t("pushCode"), groupEnd: true },
+            { id: "newBranch", label: t("newBranch") },
+          ]
+        : [
+            { id: "pull", label: t("pullCode") },
+            { id: "fetch", label: t("fetchRemoteBranches"), groupEnd: true },
+            { id: "commit", label: t("openCommitWindow") },
+            { id: "push", label: t("pushCode"), groupEnd: true },
+            { id: "newBranch", label: t("newBranch") },
+            { id: "newWorktree", label: t("newWorktree") },
+          ],
+    [isMultiRepo, t]
   )
 
   const refresh = useCallback(() => {
     if (folderId) void refreshFolder(folderId)
-  }, [folderId, refreshFolder])
+    if (isMultiRepo) {
+      void refreshNestedRepos()
+      if (folderPath) {
+        void getWorkspaceStateStore(folderPath)
+          .requestResync("git_action:branch_refresh", { ifStarted: true })
+          .catch(() => {})
+      }
+    }
+  }, [folderId, folderPath, isMultiRepo, refreshFolder, refreshNestedRepos])
 
   useEffect(() => {
     if (!folderId) return
@@ -378,29 +519,63 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
     }
   }, [folderId, refresh, t])
 
-  const loadAllBranches = useCallback(async () => {
-    if (!folderPath) return
-    setBranchLoading(true)
-    try {
-      const list = await gitListAllBranches(folderPath)
-      setBranchList(list)
-    } catch {
-      setBranchList({
-        local: [],
-        remote: [],
-        worktree_branches: [],
-        main_worktree_branch: null,
+  const loadAllBranches = useCallback(
+    async (targetPath?: string) => {
+      const path = targetPath ?? effectiveRepoPath
+      if (!path) return
+      const seq = ++branchLoadSeqRef.current
+      setBranchLoading(true)
+      try {
+        const list = await gitListAllBranches(path)
+        if (seq !== branchLoadSeqRef.current) return
+        setBranchList(list)
+      } catch {
+        if (seq !== branchLoadSeqRef.current) return
+        setBranchList({
+          local: [],
+          remote: [],
+          worktree_branches: [],
+          main_worktree_branch: null,
+        })
+      } finally {
+        if (seq === branchLoadSeqRef.current) {
+          setBranchLoading(false)
+        }
+      }
+    },
+    [effectiveRepoPath]
+  )
+
+  useEffect(() => {
+    if (!folderId || !isMultiRepo) return
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    subscribe<{ folder_id: number }>(
+      "folder://git-branch-changed",
+      (payload) => {
+        if (payload.folder_id !== folderId) return
+        void refreshNestedRepos()
+      }
+    )
+      .then((fn) => {
+        if (disposed) fn()
+        else unlisten = fn
       })
-    } finally {
-      setBranchLoading(false)
+      .catch(() => {})
+    return () => {
+      disposed = true
+      unlisten?.()
     }
-  }, [folderPath])
+  }, [folderId, isMultiRepo, refreshNestedRepos])
 
   function handleDropdownOpenChange(open: boolean) {
     setDropdownOpen(open)
     // On opening, not on closing: the sheet goes down as it is.
     if (open) setOpenLeaf(null)
     if (open && isRepo) {
+      if (isMultiRepo) {
+        void refreshNestedRepos()
+      }
       void loadAllBranches()
     }
   }
@@ -408,6 +583,13 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   async function handleCheckout(branchName: string) {
     if (!activeFolder) return
     setDropdownOpen(false)
+    if (isMultiRepo) {
+      if (branchName === effectiveBranch) return
+      await runGitTask(t("tasks.checkoutTo", { branchName }), () =>
+        gitCheckout(effectiveRepoPath, branchName)
+      )
+      return
+    }
     await switchToBranch({ activeFolder, branchName, currentBranch: branch })
   }
 
@@ -415,6 +597,12 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
     if (!activeFolder) return
     const localName = remoteBranch.replace(/^[^/]+\//, "")
     setDropdownOpen(false)
+    if (isMultiRepo) {
+      await runGitTask(t("tasks.checkoutTo", { branchName: localName }), () =>
+        gitCheckout(effectiveRepoPath, localName)
+      )
+      return
+    }
     await switchToBranch({
       activeFolder,
       branchName: localName,
@@ -429,7 +617,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
     setNewBranchOpen(false)
     setNewBranchName("")
     await runGitTask(t("tasks.newBranch", { name }), () =>
-      gitNewBranch(folderPath, name)
+      gitNewBranch(effectiveRepoPath, name)
     )
   }
 
@@ -490,7 +678,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       case "merge":
         await runGitTask(
           t("tasks.mergeBranch", { branchName }),
-          () => gitMerge(folderPath, branchName),
+          () => gitMerge(effectiveRepoPath, branchName),
           (result) => {
             if (result.conflict?.has_conflicts) {
               reportConflict(result.conflict)
@@ -506,7 +694,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       case "rebase":
         await runGitTask(
           t("tasks.rebaseTo", { branchName }),
-          () => gitRebase(folderPath, branchName),
+          () => gitRebase(effectiveRepoPath, branchName),
           (result) => {
             if (result.conflict?.has_conflicts) {
               reportConflict(result.conflict)
@@ -519,7 +707,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       case "delete":
         await runGitTask(
           t("tasks.deleteBranch", { branchName }),
-          () => gitDeleteBranch(folderPath, branchName),
+          () => gitDeleteBranch(effectiveRepoPath, branchName),
           undefined,
           (errorMsg) => {
             if (/not fully merged/i.test(errorMsg)) {
@@ -532,7 +720,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
         break
       case "forceDelete":
         await runGitTask(t("tasks.deleteBranch", { branchName }), () =>
-          gitDeleteBranch(folderPath, branchName, true)
+          gitDeleteBranch(effectiveRepoPath, branchName, true)
         )
         break
       // All four worktree removals are the same backend call under different
@@ -549,7 +737,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
             : t("tasks.removeWorktree", { branchName }),
           () =>
             gitRemoveWorktree(
-              folderPath,
+              effectiveRepoPath,
               branchName,
               folderId,
               withBranch,
@@ -575,8 +763,9 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
         const rb = branchName.substring(idx + 1)
         await runGitTask(t("tasks.deleteRemoteBranch", { branchName }), () =>
           withCredentialRetry(
-            (creds) => gitDeleteRemoteBranch(folderPath, remote, rb, creds),
-            { folderPath }
+            (creds) =>
+              gitDeleteRemoteBranch(effectiveRepoPath, remote, rb, creds),
+            { folderPath: effectiveRepoPath }
           )
         )
         break
@@ -614,11 +803,11 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       case "merge":
         return t("confirm.mergeDescription", {
           branchName: confirmAction.branchName,
-          currentBranch: branch ?? "-",
+          currentBranch: effectiveBranch ?? "-",
         })
       case "rebase":
         return t("confirm.rebaseDescription", {
-          currentBranch: branch ?? "-",
+          currentBranch: effectiveBranch ?? "-",
           branchName: confirmAction.branchName,
         })
       case "delete":
@@ -769,46 +958,83 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   // Single chip: the branch name + chevron opens the searchable popup (pull
   // lives inside it now). Matches the sibling folder chip's ghost xs feel.
   const headLabel = isDetached
-    ? t("detachedHead", { sha: head?.short_sha ?? "" })
-    : (branch ?? undefined)
+    ? t("detachedHead", { sha: effectiveShortSha ?? "" })
+    : (effectiveBranch ?? undefined)
+  const chipText = isMultiRepo
+    ? `${activeNestedRepo?.name ?? ""}${headLabel ? ` · ${headLabel}` : ""}`
+    : (effectiveBranch ?? head?.branch ?? effectiveShortSha ?? t("noBranch"))
   const chip = (
     <Button
       variant="ghost"
       size="xs"
-      title={headLabel}
+      title={
+        isMultiRepo ? `${effectiveRepoPath} (${headLabel ?? ""})` : headLabel
+      }
       // `shrink` overrides the Button's `shrink-0` so a narrow composer
       // row ellipsizes the branch name instead of pushing the chip into
       // the trailing status icons.
       className="min-w-0 shrink gap-0.5 px-1.5"
     >
-      {isDetached ? (
+      {isMultiRepo ? (
+        <FolderGit2 className="me-0.5 size-3 shrink-0 text-muted-foreground" />
+      ) : isDetached ? (
         <GitCommitHorizontal className="me-0.5 size-3 shrink-0 text-muted-foreground" />
       ) : (
         <GitBranch className="me-0.5 size-3 shrink-0 text-muted-foreground" />
       )}
-      <span className="max-w-[10rem] truncate">
-        {branch ?? head?.branch ?? head?.short_sha ?? t("noBranch")}
-      </span>
+      <span className="max-w-[12rem] truncate">{chipText}</span>
+      {isMultiRepo && nestedRepos.length > 1 && (
+        <span className="rounded-full bg-muted px-1 py-0 text-3xs font-medium text-muted-foreground tabular-nums">
+          +{nestedRepos.length - 1}
+        </span>
+      )}
       <ChevronDown className="size-3 shrink-0 text-muted-foreground/60" />
     </Button>
   )
+  const multiRepoHeader = isMultiRepo ? (
+    <div className="flex items-center justify-between gap-1.5 border-b border-border/60 px-2 py-1.5">
+      <NestedRepoPicker
+        repos={nestedRepos}
+        value={activeNestedRepo?.rel_path ?? null}
+        preferPopover
+        onChange={(relPath) => {
+          setSelectedNestedRepoByPath((prev) => ({
+            ...prev,
+            [folderPath]: relPath,
+          }))
+          setStoredActiveRepoRelPath(folderPath, relPath)
+          const target = nestedRepos.find((r) => r.rel_path === relPath)
+          if (target) {
+            void loadAllBranches(target.abs_path)
+          }
+        }}
+        className="max-w-full"
+      />
+      <span className="shrink-0 text-3xs text-muted-foreground tabular-nums">
+        {nestedRepos.length}
+      </span>
+    </div>
+  ) : null
   const list = (
-    <BranchSelectorList
-      operations={operations}
-      worktreeNodes={worktreeNodes}
-      localNodes={localNodes}
-      remoteSections={remoteSections}
-      localCount={branchList.local.length}
-      remoteCount={branchList.remote.length}
-      branch={branch}
-      worktreeBranchSet={worktreeBranchSet}
-      mainWorktreeBranch={branchList.main_worktree_branch}
-      branchLoading={branchLoading}
-      loading={loading}
-      onRunOperation={runOperation}
-      onLeafAction={runLeafAction}
-      onOpenLeaf={phone ? setOpenLeaf : undefined}
-    />
+    <div className="flex min-h-0 flex-col">
+      {multiRepoHeader}
+      <BranchSelectorList
+        operations={operations}
+        worktreeNodes={worktreeNodes}
+        localNodes={localNodes}
+        remoteSections={remoteSections}
+        localCount={branchList.local.length}
+        remoteCount={branchList.remote.length}
+        branch={effectiveBranch}
+        worktreeBranchSet={worktreeBranchSet}
+        mainWorktreeBranch={branchList.main_worktree_branch}
+        branchLoading={branchLoading}
+        loading={loading}
+        onRunOperation={runOperation}
+        onLeafAction={runLeafAction}
+        onOpenLeaf={phone ? setOpenLeaf : undefined}
+      />
+    </div>
   )
 
   return (
@@ -829,7 +1055,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
               children: (
                 <BranchLeafActions
                   leaf={openLeaf}
-                  branch={branch}
+                  branch={effectiveBranch}
                   loading={loading}
                   onSelect={(action) =>
                     runLeafAction(action, openLeaf.fullName, openLeaf.isRemote)

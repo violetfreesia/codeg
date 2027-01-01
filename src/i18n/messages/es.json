@@ -4474,6 +4474,18 @@
     },
     "toasts": {
       "cloneFailed": "No se pudo clonar el repositorio"
+    },
+    "multiRepo": {
+      "selectRepo": "Seleccionar repositorio",
+      "allReposCount": "Todos los repos ({count})",
+      "searchReposPlaceholder": "Filtrar repositorios...",
+      "noMatchingRepos": "No hay repositorios coincidentes",
+      "repoActions": "Acciones para {name}",
+      "quickCommitHere": "Commit rápido",
+      "committingTo": "Commit en {name}",
+      "dirtyReposSummary": "{dirty} / {total} con cambios",
+      "allCleanSummary": "{total} sin cambios",
+      "cleanReposSection": "Repositorios sin cambios ({count})"
     }
   },
   "ProjectBoot": {

@@ -13,6 +13,10 @@ import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { getFolder } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  getPathBasename,
+  resolveScopedWindowRepoPath,
+} from "@/lib/workspace-git-repos"
 import type { FolderDetail } from "@/lib/types"
 import { GitCredentialProvider } from "@/contexts/git-credential-context"
 import { RemoteConnectionGate } from "@/contexts/remote-connection-context"
@@ -35,6 +39,7 @@ function CommitPageInner() {
   })
 
   const folderId = Number(searchParams.get("folderId") ?? "0")
+  const requestedRepoPath = searchParams.get("repoPath")?.trim() || null
   const normalizedFolderId = Number.isFinite(folderId) ? folderId : 0
   const hasValidFolderId = normalizedFolderId > 0
   const loading = hasValidFolderId && state.loadedId !== normalizedFolderId
@@ -80,7 +85,14 @@ function CommitPageInner() {
     }
   }, [hasValidFolderId, normalizedFolderId])
 
-  const pageTitle = folder ? `${t("title")} · ${folder.name}` : t("title")
+  const effectivePath = folder
+    ? resolveScopedWindowRepoPath(folder.path, requestedRepoPath)
+    : ""
+  const displayName =
+    folder && effectivePath !== folder.path
+      ? getPathBasename(effectivePath)
+      : (folder?.name ?? "")
+  const pageTitle = folder ? `${t("title")} · ${displayName}` : t("title")
 
   useEffect(() => {
     document.title = `${pageTitle} - codeg`
@@ -93,7 +105,7 @@ function CommitPageInner() {
           center={
             <div className="text-sm font-semibold tracking-tight">
               {t("title")}
-              {hasValidFolderId && folder ? ` · ${folder.name}` : ""}
+              {hasValidFolderId && folder ? ` · ${displayName}` : ""}
             </div>
           }
         />
@@ -114,7 +126,7 @@ function CommitPageInner() {
             </div>
           ) : folder ? (
             <CommitWorkspace
-              folderPath={folder.path}
+              folderPath={effectivePath}
               folderId={folder.id}
               projectFolderId={folder.parent_id ?? folder.id}
               onCommitted={closeWindow}

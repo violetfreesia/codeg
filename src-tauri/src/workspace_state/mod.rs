@@ -14,7 +14,9 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::app_error::AppCommandError;
 use crate::commands::folders::{self, FileTreeNode};
-use crate::git_repo::is_git_repo;
+use crate::git_repo::{
+    discover_direct_child_git_repos, is_git_repo, NestedGitRepo, WorkspaceNestedRepo,
+};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 pub const WORKSPACE_STATE_PROTOCOL_VERSION: u16 = 1;
@@ -26,6 +28,7 @@ const WATCH_MAX_CHANGED_PATHS: usize = 2_000;
 const WATCH_EVENT_CHANNEL_CAPACITY: usize = 2_048;
 const RECENT_EVENT_CAPACITY: usize = 24;
 const WORKSPACE_TREE_MAX_DEPTH: usize = 2;
+const NESTED_GIT_REFRESH_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkspaceGitEntry {
@@ -40,6 +43,7 @@ pub struct WorkspaceGitEntry {
 pub enum WorkspaceDelta {
     TreeReplace { nodes: Vec<FileTreeNode> },
     GitReplace { entries: Vec<WorkspaceGitEntry> },
+    NestedReposReplace { repos: Vec<WorkspaceNestedRepo> },
     Meta { reason: String },
 }
 
@@ -73,6 +77,8 @@ pub struct WorkspaceSnapshotResponse {
     pub full: bool,
     pub tree_snapshot: Option<Vec<FileTreeNode>>,
     pub git_snapshot: Option<Vec<WorkspaceGitEntry>>,
+    #[serde(default)]
+    pub nested_repos: Vec<WorkspaceNestedRepo>,
     pub deltas: Vec<WorkspaceDeltaEnvelope>,
     pub degraded: bool,
     pub is_git_repo: bool,
@@ -83,6 +89,8 @@ struct WorkspaceStateCore {
     seq: u64,
     tree_snapshot: Vec<FileTreeNode>,
     git_snapshot: Vec<WorkspaceGitEntry>,
+    nested_repos: Vec<WorkspaceNestedRepo>,
+    nested_git_entries: HashMap<String, Vec<WorkspaceGitEntry>>,
     recent_events: VecDeque<Arc<WorkspaceDeltaEnvelope>>,
     recent_capacity: usize,
     degraded: bool,
@@ -101,11 +109,23 @@ impl WorkspaceStateCore {
             seq: 0,
             tree_snapshot,
             git_snapshot,
+            nested_repos: Vec::new(),
+            nested_git_entries: HashMap::new(),
             recent_events: VecDeque::new(),
             recent_capacity: RECENT_EVENT_CAPACITY,
             degraded: false,
             is_git_repo,
         }
+    }
+
+    fn with_nested_repos(
+        mut self,
+        nested_repos: Vec<WorkspaceNestedRepo>,
+        nested_git_entries: HashMap<String, Vec<WorkspaceGitEntry>>,
+    ) -> Self {
+        self.nested_repos = nested_repos;
+        self.nested_git_entries = nested_git_entries;
+        self
     }
 
     fn append_event(
@@ -158,6 +178,7 @@ impl WorkspaceStateCore {
                     full: false,
                     tree_snapshot: None,
                     git_snapshot: None,
+                    nested_repos: self.nested_repos.clone(),
                     deltas,
                     degraded: self.degraded,
                     is_git_repo: self.is_git_repo,
@@ -172,6 +193,7 @@ impl WorkspaceStateCore {
             full: true,
             tree_snapshot: Some(self.tree_snapshot.clone()),
             git_snapshot: Some(self.git_snapshot.clone()),
+            nested_repos: self.nested_repos.clone(),
             deltas: Vec::new(),
             degraded: self.degraded,
             is_git_repo: self.is_git_repo,
@@ -187,13 +209,16 @@ impl WorkspaceStateCore {
                 WorkspaceDelta::GitReplace { entries } => {
                     self.git_snapshot = entries.clone();
                 }
+                WorkspaceDelta::NestedReposReplace { repos } => {
+                    self.nested_repos = repos.clone();
+                }
                 WorkspaceDelta::Meta { .. } => {}
             }
         }
     }
 
     fn push_recent_event(&mut self, event: Arc<WorkspaceDeltaEnvelope>) {
-        // Tree/Git replace deltas are idempotent full snapshots — keeping older
+        // Tree/Git/NestedRepos replace deltas are idempotent full snapshots — keeping older
         // copies wastes memory and doesn't change replay outcomes. Strip the
         // same-kind deltas from earlier envelopes but preserve their seq slot
         // and `changed_paths` so strict seq continuity and lazy-load
@@ -206,12 +231,17 @@ impl WorkspaceStateCore {
             .payload
             .iter()
             .any(|delta| matches!(delta, WorkspaceDelta::GitReplace { .. }));
+        let has_nested_repos_replace = event
+            .payload
+            .iter()
+            .any(|delta| matches!(delta, WorkspaceDelta::NestedReposReplace { .. }));
 
-        if has_tree_replace || has_git_replace {
+        if has_tree_replace || has_git_replace || has_nested_repos_replace {
             for slot in self.recent_events.iter_mut() {
                 let needs_rewrite = slot.payload.iter().any(|delta| match delta {
                     WorkspaceDelta::TreeReplace { .. } => has_tree_replace,
                     WorkspaceDelta::GitReplace { .. } => has_git_replace,
+                    WorkspaceDelta::NestedReposReplace { .. } => has_nested_repos_replace,
                     WorkspaceDelta::Meta { .. } => false,
                 });
                 if !needs_rewrite {
@@ -223,6 +253,7 @@ impl WorkspaceStateCore {
                     .filter(|delta| match delta {
                         WorkspaceDelta::TreeReplace { .. } => !has_tree_replace,
                         WorkspaceDelta::GitReplace { .. } => !has_git_replace,
+                        WorkspaceDelta::NestedReposReplace { .. } => !has_nested_repos_replace,
                         WorkspaceDelta::Meta { .. } => true,
                     })
                     .cloned()
@@ -375,7 +406,7 @@ impl WatchEventBatch {
                 // always report "missing" and misclassify a metadata modify as
                 // a remove → a spurious tree scan. They never denote a
                 // working-tree structural change, so exclude them.
-                !p.starts_with(".git/") && p.as_str() != ".git" && !root_canonical.join(p).exists()
+                !is_git_metadata_rel_path(p) && !root_canonical.join(p).exists()
             });
 
         if self.has_remove || has_missing_path {
@@ -393,7 +424,15 @@ fn normalize_slash_path(path: &Path) -> String {
 }
 
 fn is_git_metadata_rel_path(path: &str) -> bool {
-    path == ".git" || path.starts_with(".git/")
+    if path == ".git" || path.starts_with(".git/") {
+        return true;
+    }
+    if let Some((first, rest)) = path.split_once('/') {
+        if !first.is_empty() && !first.starts_with('.') {
+            return rest == ".git" || rest.starts_with(".git/");
+        }
+    }
+    false
 }
 
 fn is_gitignore_rel_path(path: &str) -> bool {
@@ -614,6 +653,45 @@ fn is_allowed_git_watch_path(relative: &Path) -> bool {
     }
 }
 
+/// Return the suffix starting at `.git` when `relative` points inside the root
+/// `.git/...` (depth 0) or a direct non-hidden child repo `<child>/.git/...`
+/// (depth 1). Deeper `.git` segments (e.g. `node_modules/pkg/.git/...`) are
+/// ignored so they never bypass `WATCH_IGNORED_DIRS` or trigger spurious git
+/// refreshes.
+fn git_subpath_from_relative(relative: &Path) -> Option<PathBuf> {
+    let mut iter = relative.components();
+    let Component::Normal(first) = iter.next()? else {
+        return None;
+    };
+    let first_name = first.to_string_lossy();
+    if first_name == ".git" {
+        let mut subpath = PathBuf::from(".git");
+        for rest in iter {
+            subpath.push(rest.as_os_str());
+        }
+        return Some(subpath);
+    }
+    if first_name.starts_with('.')
+        || WATCH_IGNORED_DIRS.contains(&first_name.as_ref())
+        || matches!(
+            first_name.as_ref(),
+            "node_modules" | "target" | "dist" | "build" | "out" | "vendor"
+        )
+    {
+        return None;
+    }
+    if let Some(Component::Normal(second)) = iter.next() {
+        if second.to_string_lossy() == ".git" {
+            let mut subpath = PathBuf::from(".git");
+            for rest in iter {
+                subpath.push(rest.as_os_str());
+            }
+            return Some(subpath);
+        }
+    }
+    None
+}
+
 fn is_ignored_watch_path(path: &Path, root: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
@@ -623,14 +701,7 @@ fn is_ignored_watch_path(path: &Path, root: &Path) -> bool {
         return true;
     }
 
-    let mut components = relative.components();
-    if let Some(Component::Normal(first)) = components.next() {
-        if first.to_string_lossy() == ".git" {
-            return !is_allowed_git_watch_path(relative);
-        }
-    }
-
-    relative.components().any(|component| {
+    if relative.components().any(|component| {
         let Component::Normal(name) = component else {
             return false;
         };
@@ -638,7 +709,15 @@ fn is_ignored_watch_path(path: &Path, root: &Path) -> bool {
         WATCH_IGNORED_DIRS
             .iter()
             .any(|ignored| *ignored == component_name.as_ref())
-    })
+    }) {
+        return true;
+    }
+
+    if let Some(git_subpath) = git_subpath_from_relative(relative) {
+        return !is_allowed_git_watch_path(&git_subpath);
+    }
+
+    false
 }
 
 /// A directory outside the working tree that holds git metadata for a linked
@@ -649,7 +728,7 @@ fn is_ignored_watch_path(path: &Path, root: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GitWatchDir {
     path: PathBuf,
-    logical_base: &'static str,
+    logical_base: String,
 }
 
 /// Resolve a raw watched path to the root-relative form recorded in a batch, or
@@ -694,7 +773,8 @@ fn classify_watch_path(
             return None;
         }
         let synthetic = format!("{}/{normalized}", dir.logical_base);
-        if !is_allowed_git_watch_path(Path::new(&synthetic)) {
+        let git_subpath = git_subpath_from_relative(Path::new(&synthetic))?;
+        if !is_allowed_git_watch_path(&git_subpath) {
             return None;
         }
         return Some(synthetic);
@@ -770,7 +850,7 @@ fn resolve_worktree_git_watch_dirs(root_canonical: &Path) -> Vec<GitWatchDir> {
 
     let mut dirs = vec![GitWatchDir {
         path: private.clone(),
-        logical_base: ".git",
+        logical_base: ".git".to_string(),
     }];
 
     // Shared refs move on commit/reset/update-ref without touching the private
@@ -786,11 +866,39 @@ fn resolve_worktree_git_watch_dirs(root_canonical: &Path) -> Vec<GitWatchDir> {
         if !common_refs.starts_with(root_canonical) && !common_refs.starts_with(&private) {
             dirs.push(GitWatchDir {
                 path: common_refs,
-                logical_base: ".git/refs",
+                logical_base: ".git/refs".to_string(),
             });
         }
     }
 
+    dirs
+}
+
+/// Resolve external git metadata watch directories for direct child repos that
+/// are linked worktrees pointing outside `root_canonical`.
+fn resolve_nested_worktree_git_watch_dirs(
+    root_canonical: &Path,
+    nested_repos: &[NestedGitRepo],
+) -> Vec<GitWatchDir> {
+    let mut dirs = Vec::new();
+    let mut seen_paths = HashSet::new();
+    for repo in nested_repos {
+        if !repo.is_worktree {
+            continue;
+        }
+        let Ok(child_canonical) = std::fs::canonicalize(root_canonical.join(&repo.rel_path)) else {
+            continue;
+        };
+        for dir in resolve_worktree_git_watch_dirs(&child_canonical) {
+            if dir.path.starts_with(root_canonical) || !seen_paths.insert(dir.path.clone()) {
+                continue;
+            }
+            dirs.push(GitWatchDir {
+                path: dir.path,
+                logical_base: format!("{}/{}", repo.rel_path, dir.logical_base),
+            });
+        }
+    }
     dirs
 }
 
@@ -918,6 +1026,157 @@ async fn collect_git_snapshot(path: &str) -> Result<Vec<WorkspaceGitEntry>, AppC
     Ok(result)
 }
 
+fn flatten_nested_git_entries(
+    entries_by_repo: &HashMap<String, Vec<WorkspaceGitEntry>>,
+) -> Vec<WorkspaceGitEntry> {
+    let mut flattened = Vec::new();
+    for entries in entries_by_repo.values() {
+        flattened.extend(entries.iter().cloned());
+    }
+    flattened.sort_by(|a, b| {
+        a.path
+            .to_lowercase()
+            .cmp(&b.path.to_lowercase())
+            .then(a.path.cmp(&b.path))
+    });
+    flattened
+}
+
+struct CollectedNestedRepo {
+    rel_path: String,
+    summary: Option<WorkspaceNestedRepo>,
+    entries: Option<Vec<WorkspaceGitEntry>>,
+}
+
+async fn collect_single_nested_repo(repo: NestedGitRepo) -> CollectedNestedRepo {
+    let (head_result, git_result) = tokio::join!(
+        folders::resolve_git_head(&repo.abs_path),
+        collect_git_snapshot(&repo.abs_path),
+    );
+    let prefix = format!("{}/", repo.rel_path);
+    let entries = git_result.ok().map(|list| {
+        list.into_iter()
+            .map(|mut entry| {
+                entry.path = format!("{prefix}{}", entry.path);
+                entry
+            })
+            .collect::<Vec<_>>()
+    });
+
+    let summary = head_result.ok().map(|head| WorkspaceNestedRepo {
+        rel_path: repo.rel_path.clone(),
+        abs_path: repo.abs_path,
+        name: repo.name,
+        branch: head.branch,
+        detached: head.detached,
+        short_sha: head.short_sha,
+        is_worktree: repo.is_worktree,
+    });
+
+    CollectedNestedRepo {
+        rel_path: repo.rel_path,
+        summary,
+        entries,
+    }
+}
+
+async fn collect_nested_repos_batch(repos: Vec<NestedGitRepo>) -> Vec<CollectedNestedRepo> {
+    if repos.is_empty() {
+        return Vec::new();
+    }
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(NESTED_GIT_REFRESH_CONCURRENCY));
+    let mut handles = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let sem = Arc::clone(&semaphore);
+        handles.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
+            collect_single_nested_repo(repo).await
+        }));
+    }
+
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok(item) = handle.await {
+            results.push(item);
+        }
+    }
+    results.sort_by(|a, b| {
+        a.rel_path
+            .to_lowercase()
+            .cmp(&b.rel_path.to_lowercase())
+            .then(a.rel_path.cmp(&b.rel_path))
+    });
+    results
+}
+
+async fn collect_all_nested_repos_state(
+    root_display: &str,
+    root_canonical: &Path,
+) -> (
+    Vec<WorkspaceNestedRepo>,
+    HashMap<String, Vec<WorkspaceGitEntry>>,
+    Vec<WorkspaceGitEntry>,
+) {
+    let discovered = discover_direct_child_git_repos(Path::new(root_display), root_canonical);
+    if discovered.is_empty() {
+        return (Vec::new(), HashMap::new(), Vec::new());
+    }
+    let fallback_by_rel: HashMap<String, NestedGitRepo> = discovered
+        .iter()
+        .cloned()
+        .map(|r| (r.rel_path.clone(), r))
+        .collect();
+    let batch = collect_nested_repos_batch(discovered).await;
+    let mut summaries = Vec::with_capacity(batch.len());
+    let mut entries_by_repo = HashMap::with_capacity(batch.len());
+    for item in batch {
+        let summary = item.summary.unwrap_or_else(|| {
+            let base = &fallback_by_rel[&item.rel_path];
+            WorkspaceNestedRepo {
+                rel_path: base.rel_path.clone(),
+                abs_path: base.abs_path.clone(),
+                name: base.name.clone(),
+                branch: None,
+                detached: false,
+                short_sha: None,
+                is_worktree: base.is_worktree,
+            }
+        });
+        entries_by_repo.insert(item.rel_path, item.entries.unwrap_or_default());
+        summaries.push(summary);
+    }
+    let flattened = flatten_nested_git_entries(&entries_by_repo);
+    (summaries, entries_by_repo, flattened)
+}
+
+fn is_top_level_repo_structural_path(path: &str) -> bool {
+    let Some((first, rest)) = path.split_once('/') else {
+        return true;
+    };
+    !first.starts_with('.') && rest == ".git"
+}
+
+fn group_changed_paths_by_direct_child(changed_paths: &[String]) -> HashMap<String, Vec<String>> {
+    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+    for path in changed_paths {
+        if let Some((first, rest)) = path.split_once('/') {
+            if !first.is_empty() && !rest.is_empty() {
+                grouped
+                    .entry(first.to_string())
+                    .or_default()
+                    .push(rest.to_string());
+            }
+        }
+    }
+    grouped
+}
+
+struct NestedRefreshUpdate {
+    kept_rel_paths: Option<HashSet<String>>,
+    discovered_fallback: HashMap<String, NestedGitRepo>,
+    collected: Vec<CollectedNestedRepo>,
+}
+
 async fn flush_watch_batch(
     state: &Arc<Mutex<WorkspaceStateCore>>,
     emitter: &EventEmitter,
@@ -964,6 +1223,8 @@ async fn flush_watch_batch(
     let mut payload = Vec::new();
     let mut refreshed_tree: Option<Vec<FileTreeNode>> = None;
     let mut refreshed_git: Option<Vec<WorkspaceGitEntry>> = None;
+    // Nested-repo incremental refresh outcome when `!is_git`.
+    let mut nested_update: Option<NestedRefreshUpdate> = None;
 
     // Refresh failures are logged and silently skipped. Emitting a
     // `resync_hint` on every failure creates a feedback loop when the
@@ -989,6 +1250,83 @@ async fn flush_watch_batch(
                 root_display, err
             ),
         }
+    } else if wants_tree_git && !is_git {
+        let existing_repos: Vec<WorkspaceNestedRepo> = state
+            .lock()
+            .ok()
+            .map(|g| g.nested_repos.clone())
+            .unwrap_or_default();
+        let existing_rel_set: HashSet<String> =
+            existing_repos.iter().map(|r| r.rel_path.clone()).collect();
+        let has_unknown_child_git_event = changed_paths.iter().any(|p| {
+            p.split_once('/').is_some_and(|(first, rest)| {
+                !first.is_empty()
+                    && !first.starts_with('.')
+                    && !existing_rel_set.contains(first)
+                    && (rest == ".git" || rest.starts_with(".git/"))
+            })
+        });
+        let need_rediscover = batch.overflowed
+            || has_unknown_child_git_event
+            || (event_kind_hint != "modify"
+                && (existing_repos.is_empty()
+                    || changed_paths
+                        .iter()
+                        .any(|p| is_top_level_repo_structural_path(p))));
+
+        let (kept_rel_paths, candidate_repos): (Option<HashSet<String>>, Vec<NestedGitRepo>) =
+            if need_rediscover {
+                let discovered =
+                    discover_direct_child_git_repos(Path::new(root_display), root_canonical);
+                let kept: HashSet<String> =
+                    discovered.iter().map(|r| r.rel_path.clone()).collect();
+                (Some(kept), discovered)
+            } else {
+                let candidates = existing_repos
+                    .iter()
+                    .map(|r| NestedGitRepo {
+                        rel_path: r.rel_path.clone(),
+                        abs_path: r.abs_path.clone(),
+                        name: r.name.clone(),
+                        is_worktree: r.is_worktree,
+                    })
+                    .collect();
+                (None, candidates)
+            };
+
+        let discovered_fallback: HashMap<String, NestedGitRepo> = candidate_repos
+            .iter()
+            .cloned()
+            .map(|r| (r.rel_path.clone(), r))
+            .collect();
+        let grouped = group_changed_paths_by_direct_child(&changed_paths);
+
+        let mut dirty_repos = Vec::new();
+        for repo in candidate_repos {
+            let is_new = !existing_rel_set.contains(&repo.rel_path);
+            if batch.overflowed || is_new {
+                dirty_repos.push(repo);
+                continue;
+            }
+            if let Some(sub_paths) = grouped.get(&repo.rel_path) {
+                if should_refresh_git_status_for_paths(&repo.abs_path, sub_paths).await {
+                    dirty_repos.push(repo);
+                }
+            }
+        }
+
+        let removed_any = kept_rel_paths.as_ref().is_some_and(|kept| {
+            existing_rel_set.iter().any(|rel| !kept.contains(rel))
+        });
+
+        if !dirty_repos.is_empty() || removed_any {
+            let collected = collect_nested_repos_batch(dirty_repos).await;
+            nested_update = Some(NestedRefreshUpdate {
+                kept_rel_paths,
+                discovered_fallback,
+                collected,
+            });
+        }
     }
 
     let event = {
@@ -1012,16 +1350,88 @@ async fn flush_watch_batch(
                 payload.push(WorkspaceDelta::TreeReplace { nodes: tree });
             }
         }
-        if let Some(git_snapshot) = refreshed_git {
-            if git_snapshot != guard.git_snapshot {
-                payload.push(WorkspaceDelta::GitReplace {
-                    entries: git_snapshot,
-                });
+        if is_git {
+            if !guard.nested_repos.is_empty() {
+                guard.nested_repos.clear();
+                guard.nested_git_entries.clear();
+                payload.push(WorkspaceDelta::NestedReposReplace { repos: Vec::new() });
             }
-        } else if wants_tree_git && !is_git && !guard.git_snapshot.is_empty() {
-            // .git vanished (or was never there) and we still hold stale git
-            // data — emit an empty GitReplace so the UI stops showing tracked
-            // files that no longer exist from git's perspective.
+            if let Some(git_snapshot) = refreshed_git {
+                if git_snapshot != guard.git_snapshot {
+                    payload.push(WorkspaceDelta::GitReplace {
+                        entries: git_snapshot,
+                    });
+                }
+            }
+        } else if let Some(NestedRefreshUpdate {
+            kept_rel_paths,
+            discovered_fallback,
+            collected,
+        }) = nested_update
+        {
+            let mut repos_by_rel: HashMap<String, WorkspaceNestedRepo> = guard
+                .nested_repos
+                .iter()
+                .cloned()
+                .map(|r| (r.rel_path.clone(), r))
+                .collect();
+
+            if let Some(kept) = kept_rel_paths {
+                repos_by_rel.retain(|rel, _| kept.contains(rel));
+                guard.nested_git_entries.retain(|rel, _| kept.contains(rel));
+            }
+            for item in collected {
+                // Only overwrite cached entries/summary when git succeeded so a
+                // transient lock failure never wipes the UI's view of that repo.
+                if let Some(entries) = item.entries {
+                    guard
+                        .nested_git_entries
+                        .insert(item.rel_path.clone(), entries);
+                } else {
+                    guard.nested_git_entries.entry(item.rel_path.clone()).or_default();
+                }
+                if let Some(summary) = item.summary {
+                    repos_by_rel.insert(item.rel_path, summary);
+                } else if !repos_by_rel.contains_key(&item.rel_path) {
+                    if let Some(base) = discovered_fallback.get(&item.rel_path) {
+                        repos_by_rel.insert(
+                            item.rel_path.clone(),
+                            WorkspaceNestedRepo {
+                                rel_path: base.rel_path.clone(),
+                                abs_path: base.abs_path.clone(),
+                                name: base.name.clone(),
+                                branch: None,
+                                detached: false,
+                                short_sha: None,
+                                is_worktree: base.is_worktree,
+                            },
+                        );
+                    }
+                }
+            }
+
+            let mut next_repos: Vec<WorkspaceNestedRepo> = repos_by_rel.into_values().collect();
+            next_repos.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then(a.name.cmp(&b.name))
+            });
+            let next_git = flatten_nested_git_entries(&guard.nested_git_entries);
+
+            if next_repos != guard.nested_repos {
+                payload.push(WorkspaceDelta::NestedReposReplace { repos: next_repos });
+            }
+            if next_git != guard.git_snapshot {
+                payload.push(WorkspaceDelta::GitReplace { entries: next_git });
+            }
+        } else if wants_tree_git
+            && !is_git
+            && guard.nested_repos.is_empty()
+            && !guard.git_snapshot.is_empty()
+        {
+            // .git vanished (or was never there) and no nested repos exist —
+            // clear stale git data so the UI stops showing obsolete files.
             payload.push(WorkspaceDelta::GitReplace {
                 entries: Vec::new(),
             });
@@ -1058,10 +1468,12 @@ async fn flush_watch_batch(
             .any(|delta| matches!(delta, WorkspaceDelta::TreeReplace { .. }))
         {
             "fs_delta".to_string()
-        } else if payload
-            .iter()
-            .any(|delta| matches!(delta, WorkspaceDelta::GitReplace { .. }))
-        {
+        } else if payload.iter().any(|delta| {
+            matches!(
+                delta,
+                WorkspaceDelta::GitReplace { .. } | WorkspaceDelta::NestedReposReplace { .. }
+            )
+        }) {
             "git_delta".to_string()
         } else {
             "meta".to_string()
@@ -1209,10 +1621,12 @@ async fn refresh_tree_git_snapshots(
             }
         };
     let is_git = is_git_repo(root_canonical);
-    let refreshed_git = if is_git {
-        collect_git_snapshot(root_display).await.ok()
+    let (refreshed_git, refreshed_nested) = if is_git {
+        (collect_git_snapshot(root_display).await.ok(), None)
     } else {
-        Some(Vec::new())
+        let (nested_repos, nested_entries, flattened) =
+            collect_all_nested_repos_state(root_display, root_canonical).await;
+        (Some(flattened), Some((nested_repos, nested_entries)))
     };
 
     let event = {
@@ -1229,6 +1643,17 @@ async fn refresh_tree_git_snapshots(
             if tree != guard.tree_snapshot {
                 payload.push(WorkspaceDelta::TreeReplace { nodes: tree });
             }
+        }
+        if let Some((nested_repos, nested_entries)) = refreshed_nested {
+            guard.nested_git_entries = nested_entries;
+            if nested_repos != guard.nested_repos {
+                payload.push(WorkspaceDelta::NestedReposReplace {
+                    repos: nested_repos,
+                });
+            }
+        } else if !guard.nested_repos.is_empty() {
+            guard.nested_git_entries.clear();
+            payload.push(WorkspaceDelta::NestedReposReplace { repos: Vec::new() });
         }
         if let Some(git_snapshot) = refreshed_git {
             if git_snapshot != guard.git_snapshot {
@@ -1304,6 +1729,11 @@ pub async fn start_workspace_state_stream_core(
     // paths-only stream (file-tab watching) skips them entirely and holds
     // empty tree/git snapshots until a full subscriber upgrades it.
     let initial_is_git_repo = is_git_repo(&root_canonical);
+    let initial_discovered_nested = if initial_is_git_repo {
+        Vec::new()
+    } else {
+        discover_direct_child_git_repos(Path::new(&root_path), &root_canonical)
+    };
     // A linked worktree's mutable git metadata (index/HEAD in a private dir,
     // branch refs in the shared refs dir) lives OUTSIDE the working dir, so the
     // recursive root watch below never sees a commit / stage / checkout /
@@ -1313,7 +1743,7 @@ pub async fn start_workspace_state_stream_core(
     let git_watch_dirs = if initial_is_git_repo {
         resolve_worktree_git_watch_dirs(&root_canonical)
     } else {
-        Vec::new()
+        resolve_nested_worktree_git_watch_dirs(&root_canonical, &initial_discovered_nested)
     };
     let initial_tree = if wants_tree_git {
         folders::get_file_tree(root_path.clone(), Some(WORKSPACE_TREE_MAX_DEPTH))
@@ -1322,18 +1752,56 @@ pub async fn start_workspace_state_stream_core(
     } else {
         Vec::new()
     };
-    let initial_git = if wants_tree_git && initial_is_git_repo {
-        collect_git_snapshot(&root_path).await.unwrap_or_default()
+    let (initial_git, initial_nested_repos, initial_nested_entries) = if wants_tree_git {
+        if initial_is_git_repo {
+            (
+                collect_git_snapshot(&root_path).await.unwrap_or_default(),
+                Vec::new(),
+                HashMap::new(),
+            )
+        } else if !initial_discovered_nested.is_empty() {
+            let fallback_by_rel: HashMap<String, NestedGitRepo> = initial_discovered_nested
+                .iter()
+                .cloned()
+                .map(|r| (r.rel_path.clone(), r))
+                .collect();
+            let batch = collect_nested_repos_batch(initial_discovered_nested).await;
+            let mut summaries = Vec::with_capacity(batch.len());
+            let mut entries_by_repo = HashMap::with_capacity(batch.len());
+            for item in batch {
+                let summary = item.summary.unwrap_or_else(|| {
+                    let base = &fallback_by_rel[&item.rel_path];
+                    WorkspaceNestedRepo {
+                        rel_path: base.rel_path.clone(),
+                        abs_path: base.abs_path.clone(),
+                        name: base.name.clone(),
+                        branch: None,
+                        detached: false,
+                        short_sha: None,
+                        is_worktree: base.is_worktree,
+                    }
+                });
+                entries_by_repo.insert(item.rel_path, item.entries.unwrap_or_default());
+                summaries.push(summary);
+            }
+            let flattened = flatten_nested_git_entries(&entries_by_repo);
+            (flattened, summaries, entries_by_repo)
+        } else {
+            (Vec::new(), Vec::new(), HashMap::new())
+        }
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new(), HashMap::new())
     };
 
-    let state = Arc::new(Mutex::new(WorkspaceStateCore::new(
-        root_path.clone(),
-        initial_tree,
-        initial_git,
-        initial_is_git_repo,
-    )));
+    let state = Arc::new(Mutex::new(
+        WorkspaceStateCore::new(
+            root_path.clone(),
+            initial_tree,
+            initial_git,
+            initial_is_git_repo,
+        )
+        .with_nested_repos(initial_nested_repos, initial_nested_entries),
+    ));
 
     let (event_tx, event_rx) = mpsc::channel::<notify::Event>(WATCH_EVENT_CHANNEL_CAPACITY);
     let dropped_events = Arc::new(AtomicBool::new(false));
@@ -1666,20 +2134,22 @@ pub async fn get_workspace_snapshot_core(
     // grace) must stay as cheap as the stream itself.
     let wants_tree_git = full_subscribers.load(Ordering::Acquire) > 0;
     let is_git = wants_tree_git && is_git_repo(&root_canonical);
-    let (refreshed_tree, refreshed_git) = if wants_tree_git {
+    let (refreshed_tree, refreshed_git, refreshed_nested) = if wants_tree_git {
         let tree_fut =
             folders::get_file_tree(root_display.clone(), Some(WORKSPACE_TREE_MAX_DEPTH));
         let git_fut = async {
             if is_git {
-                collect_git_snapshot(&root_display).await.ok()
+                (collect_git_snapshot(&root_display).await.ok(), None)
             } else {
-                None
+                let (nested_repos, nested_entries, flattened) =
+                    collect_all_nested_repos_state(&root_display, &root_canonical).await;
+                (Some(flattened), Some((nested_repos, nested_entries)))
             }
         };
-        let (tree_result, git_result) = tokio::join!(tree_fut, git_fut);
-        (tree_result.ok(), git_result)
+        let (tree_result, (git_result, nested_result)) = tokio::join!(tree_fut, git_fut);
+        (tree_result.ok(), git_result, nested_result)
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     let guard_snapshot = {
@@ -1693,11 +2163,26 @@ pub async fn get_workspace_snapshot_core(
                 payload.push(WorkspaceDelta::TreeReplace { nodes: tree });
             }
         }
+        if let Some((nested_repos, nested_entries)) = refreshed_nested {
+            guard.nested_git_entries = nested_entries;
+            if nested_repos != guard.nested_repos {
+                payload.push(WorkspaceDelta::NestedReposReplace {
+                    repos: nested_repos,
+                });
+            }
+        } else if wants_tree_git && is_git && !guard.nested_repos.is_empty() {
+            guard.nested_git_entries.clear();
+            payload.push(WorkspaceDelta::NestedReposReplace { repos: Vec::new() });
+        }
         if let Some(git) = refreshed_git {
             if git != guard.git_snapshot {
                 payload.push(WorkspaceDelta::GitReplace { entries: git });
             }
-        } else if wants_tree_git && !is_git && !guard.git_snapshot.is_empty() {
+        } else if wants_tree_git
+            && !is_git
+            && guard.nested_repos.is_empty()
+            && !guard.git_snapshot.is_empty()
+        {
             // .git vanished while we weren't watching — clear the stale entries
             // so the UI stops showing tracked files that no longer exist from
             // git's perspective.
@@ -1722,10 +2207,12 @@ pub async fn get_workspace_snapshot_core(
                 .any(|delta| matches!(delta, WorkspaceDelta::TreeReplace { .. }))
             {
                 "fs_delta".to_string()
-            } else if payload
-                .iter()
-                .any(|delta| matches!(delta, WorkspaceDelta::GitReplace { .. }))
-            {
+            } else if payload.iter().any(|delta| {
+                matches!(
+                    delta,
+                    WorkspaceDelta::GitReplace { .. } | WorkspaceDelta::NestedReposReplace { .. }
+                )
+            }) {
                 "git_delta".to_string()
             } else {
                 "meta".to_string()
@@ -2185,14 +2672,14 @@ mod tests {
     fn private_dir(path: &str) -> GitWatchDir {
         GitWatchDir {
             path: PathBuf::from(path),
-            logical_base: ".git",
+            logical_base: ".git".to_string(),
         }
     }
 
     fn common_refs_dir(path: &str) -> GitWatchDir {
         GitWatchDir {
             path: PathBuf::from(path),
-            logical_base: ".git/refs",
+            logical_base: ".git/refs".to_string(),
         }
     }
 
@@ -2237,14 +2724,63 @@ mod tests {
             vec![
                 GitWatchDir {
                     path: private,
-                    logical_base: ".git",
+                    logical_base: ".git".to_string(),
                 },
                 GitWatchDir {
                     path: common_refs,
-                    logical_base: ".git/refs",
+                    logical_base: ".git/refs".to_string(),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn nested_dot_git_paths_apply_allowlist_and_filter_objects() {
+        let root = Path::new("/tmp/parent");
+        assert!(!is_ignored_watch_path(
+            Path::new("/tmp/parent/codeg/.git/HEAD"),
+            root
+        ));
+        assert!(!is_ignored_watch_path(
+            Path::new("/tmp/parent/codeg/.git/index"),
+            root
+        ));
+        assert!(!is_ignored_watch_path(
+            Path::new("/tmp/parent/codeg/.git/refs/heads/main"),
+            root
+        ));
+        assert!(is_ignored_watch_path(
+            Path::new("/tmp/parent/codeg/.git/objects/ab/cdef"),
+            root
+        ));
+        assert!(is_ignored_watch_path(
+            Path::new("/tmp/parent/codeg/.git/logs/HEAD"),
+            root
+        ));
+        assert!(is_ignored_watch_path(
+            Path::new("/tmp/parent/codeg/.git/index.lock"),
+            root
+        ));
+    }
+
+    #[test]
+    fn group_changed_paths_routes_by_direct_child_repo() {
+        let paths = vec![
+            "codeg/src/app.tsx".to_string(),
+            "codeg/.git/HEAD".to_string(),
+            "pi-oneapi/README.md".to_string(),
+            "root-file.txt".to_string(),
+        ];
+        let grouped = group_changed_paths_by_direct_child(&paths);
+        assert_eq!(
+            grouped.get("codeg").cloned().unwrap_or_default(),
+            vec!["src/app.tsx".to_string(), ".git/HEAD".to_string()]
+        );
+        assert_eq!(
+            grouped.get("pi-oneapi").cloned().unwrap_or_default(),
+            vec!["README.md".to_string()]
+        );
+        assert!(!grouped.contains_key("root-file.txt"));
     }
 
     #[test]

@@ -76,6 +76,7 @@ import { CommitMessageSettingsDialog } from "@/components/layout/commit-message-
 import { CommitUntrackedFilesDialog } from "@/components/layout/commit-untracked-files-dialog"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
 import { WorkspaceDegradedBanner } from "@/components/layout/workspace-degraded-banner"
+import { MultiRepoChangesView } from "@/components/layout/aux-panel-multi-repo-changes"
 import {
   deleteFileTreeEntry,
   gitAddFiles,
@@ -1751,6 +1752,20 @@ export function GitChangesTab() {
       </DropdownMenuContent>
     </DropdownMenu>
   )
+
+  if (!workspaceState.isGitRepo && workspaceState.nestedRepos.length > 0) {
+    return (
+      <MultiRepoChangesView
+        key={folder.id}
+        folder={folder}
+        nestedRepos={workspaceState.nestedRepos}
+        gitEntries={workspaceState.git}
+        degraded={workspaceState.degraded}
+        onRetry={workspaceState.restart}
+        onRequestResync={(reason) => workspaceState.requestResync(reason)}
+      />
+    )
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0">

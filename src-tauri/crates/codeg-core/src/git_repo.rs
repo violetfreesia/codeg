@@ -15,13 +15,56 @@
 //! tree, which makes them an unusual target for a workspace-oriented editor.
 
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
+use serde::Serialize;
+
 use crate::app_error::AppCommandError;
+
+/// Maximum number of direct child git repositories discovered under a non-repo
+/// parent directory.
+pub const MAX_NESTED_GIT_REPOS: usize = 64;
+
+const NESTED_REPO_SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "vendor",
+    "__pycache__",
+];
+
+/// Disk-level descriptor for a direct child git repository discovered under a
+/// non-repo parent workspace directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NestedGitRepo {
+    /// Directory name relative to the workspace root (single segment).
+    pub rel_path: String,
+    /// User-facing absolute path rooted under the opened workspace display path.
+    pub abs_path: String,
+    /// Display name for the repository (same as `rel_path` at depth 1).
+    pub name: String,
+    /// True when the child repo is a linked git worktree.
+    pub is_worktree: bool,
+}
+
+/// Discovered child git repository enriched with its current `HEAD` state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceNestedRepo {
+    pub rel_path: String,
+    pub abs_path: String,
+    pub name: String,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub short_sha: Option<String>,
+    pub is_worktree: bool,
+}
 
 /// Returns true when `path` is the root of a git working tree.
 ///
@@ -29,6 +72,145 @@ use crate::app_error::AppCommandError;
 /// pointer). `Path::exists` treats both as present.
 pub fn is_git_repo(path: &Path) -> bool {
     path.join(".git").exists()
+}
+
+/// Discover direct child directories (depth 1) that are themselves git working
+/// trees when `root_canonical` is **not** a git repository.
+///
+/// - Returns empty immediately when `root_canonical` is already a git repo so
+///   single-repo workspaces preserve their exact existing behavior.
+/// - Skips hidden entries (`.git-backup-*`, `.venv`, etc.) and common build /
+///   dependency directories (`node_modules`, `target`, `dist`, …).
+/// - Follows symlinked directories safely, deduplicating by canonical target
+///   and ignoring links that point back to `root_canonical`.
+/// - Builds `abs_path` under `root_display` so user-facing paths match the
+///   opened folder prefix even when `root_display` traverses a symlink.
+pub fn discover_direct_child_git_repos(
+    root_display: &Path,
+    root_canonical: &Path,
+) -> Vec<NestedGitRepo> {
+    if is_git_repo(root_canonical) {
+        return Vec::new();
+    }
+
+    let Ok(entries) = fs::read_dir(root_canonical) else {
+        return Vec::new();
+    };
+
+    // Sort candidates before canonical-target deduplication, prioritizing real
+    // directories over symlinks so a real child repo always wins deterministically
+    // if a sibling symlink points to the same target.
+    let mut raw_entries: Vec<(bool, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if name.is_empty()
+            || name.starts_with('.')
+            || NESTED_REPO_SKIP_DIRS.contains(&name.as_ref())
+        {
+            continue;
+        }
+        let entry_path = entry.path();
+        let is_symlink = fs::symlink_metadata(&entry_path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        raw_entries.push((is_symlink, name.into_owned(), entry_path));
+    }
+    raw_entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut seen_targets = HashSet::new();
+    seen_targets.insert(root_canonical.to_path_buf());
+
+    let mut repos = Vec::new();
+    for (_is_symlink, rel_path, entry_path) in raw_entries {
+        let Ok(meta) = fs::metadata(&entry_path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+
+        let Ok(target_canonical) = fs::canonicalize(&entry_path) else {
+            continue;
+        };
+        if !seen_targets.insert(target_canonical.clone()) {
+            continue;
+        }
+
+        if !is_git_repo(&target_canonical) {
+            continue;
+        }
+
+        let abs_path = crate::paths::simplify_verbatim_path(&root_display.join(&rel_path))
+            .to_string_lossy()
+            .into_owned();
+        let is_worktree = main_worktree_root(&target_canonical).is_some();
+
+        repos.push(NestedGitRepo {
+            name: rel_path.clone(),
+            rel_path,
+            abs_path,
+            is_worktree,
+        });
+    }
+
+    repos.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.name.cmp(&b.name))
+    });
+    repos.truncate(MAX_NESTED_GIT_REPOS);
+    repos
+}
+
+/// Validate an optional `repo_path` against an authorized workspace `folder_root`.
+///
+/// - Returns `Ok(None)` when `requested_repo_path` is absent/blank or resolves
+///   to `folder_root` itself (so single-repo callers keep their canonical
+///   no-override behavior).
+/// - Returns `Ok(Some(abs_path))` when it matches one of `folder_root`'s
+///   discovered direct child git repositories.
+/// - Rejects any path outside the workspace or not a direct child git repo.
+pub fn validate_workspace_repo_path(
+    folder_root: &Path,
+    requested_repo_path: Option<&str>,
+) -> Result<Option<String>, AppCommandError> {
+    let Some(raw) = requested_repo_path
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    let root_canonical = fs::canonicalize(folder_root).map_err(|err| {
+        AppCommandError::not_found("Workspace path does not exist").with_detail(err.to_string())
+    })?;
+    let target_canonical = fs::canonicalize(Path::new(raw)).map_err(|err| {
+        AppCommandError::permission_denied("Repository path is not accessible")
+            .with_detail(err.to_string())
+    })?;
+
+    if target_canonical == root_canonical {
+        return Ok(None);
+    }
+
+    let discovered = discover_direct_child_git_repos(folder_root, &root_canonical);
+    for repo in discovered {
+        if let Ok(candidate_canonical) = fs::canonicalize(Path::new(&repo.abs_path)) {
+            if candidate_canonical == target_canonical {
+                return Ok(Some(repo.abs_path));
+            }
+        }
+    }
+
+    Err(AppCommandError::permission_denied(
+        "Repository path must belong to the workspace folder or one of its direct child Git repositories",
+    ))
 }
 
 /// The main working tree `path` belongs to, when `path` is a **linked git
@@ -254,5 +436,78 @@ mod tests {
             .expect("relative gitdir pointer");
 
         assert_eq!(main_worktree_root(&worktree), Some(main));
+    }
+
+    #[test]
+    fn discover_direct_child_git_repos_finds_depth_one_repos_and_skips_hidden_and_ignored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonicalize root");
+
+        // Regular direct child repos
+        std::fs::create_dir_all(root.join("alpha/.git")).expect("alpha");
+        std::fs::create_dir_all(root.join("Beta/.git")).expect("beta");
+        // Non-repo directory containing a depth-2 repo (must not be returned at depth 1)
+        std::fs::create_dir_all(root.join("group/deep/.git")).expect("deep");
+        // Hidden backup repo and ignored dependency dir
+        std::fs::create_dir_all(root.join(".git-backup-test/.git")).expect("hidden");
+        std::fs::create_dir_all(root.join("node_modules/.git")).expect("node_modules");
+        // Linked worktree child
+        let (main, _wt) = fixture_linked_worktree(&root);
+        assert!(main.ends_with("main"));
+
+        let repos = discover_direct_child_git_repos(&root, &root);
+        let names: Vec<(&str, bool)> = repos
+            .iter()
+            .map(|r| (r.rel_path.as_str(), r.is_worktree))
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![
+                ("alpha", false),
+                ("Beta", false),
+                ("main", false),
+                ("wt", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn discover_direct_child_git_repos_returns_empty_when_root_is_a_repo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonicalize root");
+        std::fs::create_dir_all(root.join(".git")).expect("root git");
+        std::fs::create_dir_all(root.join("child/.git")).expect("child git");
+
+        assert!(discover_direct_child_git_repos(&root, &root).is_empty());
+    }
+
+    #[test]
+    fn validate_workspace_repo_path_enforces_workspace_boundary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonicalize root");
+        let child = root.join("child-repo");
+        std::fs::create_dir_all(child.join(".git")).expect("child git");
+        let outside_dir = tempfile::tempdir().expect("outside tempdir");
+        let outside = std::fs::canonicalize(outside_dir.path()).expect("canon outside");
+        std::fs::create_dir_all(outside.join(".git")).expect("outside git");
+
+        assert_eq!(
+            validate_workspace_repo_path(&root, None).expect("none allowed"),
+            None
+        );
+        assert_eq!(
+            validate_workspace_repo_path(&root, Some(root.to_str().unwrap()))
+                .expect("root collapses to None"),
+            None
+        );
+        assert!(
+            validate_workspace_repo_path(&root, Some(child.to_str().unwrap()))
+                .expect("direct child allowed")
+                .is_some()
+        );
+        assert!(
+            validate_workspace_repo_path(&root, Some(outside.to_str().unwrap())).is_err()
+        );
     }
 }

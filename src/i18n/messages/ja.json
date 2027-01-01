@@ -4474,6 +4474,18 @@
     },
     "toasts": {
       "cloneFailed": "リポジトリのクローンに失敗しました"
+    },
+    "multiRepo": {
+      "selectRepo": "リポジトリを選択",
+      "allReposCount": "すべてのリポジトリ ({count})",
+      "searchReposPlaceholder": "リポジトリを絞り込み...",
+      "noMatchingRepos": "一致するリポジトリがありません",
+      "repoActions": "{name} の操作",
+      "quickCommitHere": "クイックコミット",
+      "committingTo": "{name} にコミット",
+      "dirtyReposSummary": "{dirty} / {total} 変更あり",
+      "allCleanSummary": "{total} 件すべてクリーン",
+      "cleanReposSection": "変更なしのリポジトリ ({count})"
     }
   },
   "ProjectBoot": {

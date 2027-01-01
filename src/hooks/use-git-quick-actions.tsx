@@ -40,6 +40,7 @@ const emitEvent = async (event: string, payload?: unknown) => {
 interface GitDialogTarget {
   id: number
   path: string
+  nestedRepoPath: string | null
 }
 
 export interface GitQuickActions {
@@ -85,6 +86,8 @@ export interface GitQuickActions {
 interface UseGitQuickActionsOptions {
   folderId: number | null
   folderPath: string | null
+  /** Optional nested repository path when acting on a child repo inside a parent workspace. */
+  repoPath?: string | null
   /** Called after a task succeeds (and after a stash), to refresh the caller. */
   onCompleted?: () => void
 }
@@ -100,8 +103,11 @@ interface UseGitQuickActionsOptions {
 export function useGitQuickActions({
   folderId,
   folderPath,
+  repoPath,
   onCompleted,
 }: UseGitQuickActionsOptions): GitQuickActions {
+  const effectiveRepoPath = repoPath ?? folderPath
+  const isNestedRepo = !!repoPath && !!folderPath && repoPath !== folderPath
   const t = useTranslations("Folder.branchDropdown")
   const { addTask, updateTask, removeTask } = useTaskContext()
   const { pushAlert } = useAlertContext()
@@ -136,10 +142,14 @@ export function useGitQuickActions({
   // after the hook re-renders under folder B.
   const target = useMemo<GitDialogTarget | null>(
     () =>
-      folderId != null && folderPath
-        ? { id: folderId, path: folderPath }
+      folderId != null && effectiveRepoPath
+        ? {
+            id: folderId,
+            path: effectiveRepoPath,
+            nestedRepoPath: isNestedRepo ? effectiveRepoPath : null,
+          }
         : null,
-    [folderId, folderPath]
+    [folderId, effectiveRepoPath, isNestedRepo]
   )
 
   const refresh = useCallback(() => {
@@ -217,40 +227,47 @@ export function useGitQuickActions({
   )
 
   const pull = useCallback(() => {
-    if (!folderPath) return
+    if (!effectiveRepoPath) return
     void runGitTask(
       t("tasks.pullCode"),
       () =>
-        withCredentialRetry((creds) => gitPull(folderPath, creds), {
-          folderPath,
+        withCredentialRetry((creds) => gitPull(effectiveRepoPath, creds), {
+          folderPath: effectiveRepoPath,
         }),
       describePullResult
     )
-  }, [describePullResult, folderPath, runGitTask, t, withCredentialRetry])
+  }, [
+    describePullResult,
+    effectiveRepoPath,
+    runGitTask,
+    t,
+    withCredentialRetry,
+  ])
 
   const fetchAll = useCallback(() => {
-    if (!folderPath) return
+    if (!effectiveRepoPath) return
     void runGitTask(t("tasks.fetchInfo"), () =>
-      withCredentialRetry((creds) => gitFetch(folderPath, creds), {
-        folderPath,
+      withCredentialRetry((creds) => gitFetch(effectiveRepoPath, creds), {
+        folderPath: effectiveRepoPath,
       })
     )
-  }, [folderPath, runGitTask, t, withCredentialRetry])
+  }, [effectiveRepoPath, runGitTask, t, withCredentialRetry])
 
   const updateBranch = useCallback(
     (fullName: string, isRemote: boolean) => {
-      if (!folderPath) return
+      if (!effectiveRepoPath) return
       void runGitTask(
         t("tasks.updateBranch", { branchName: fullName }),
         () =>
           withCredentialRetry(
-            (creds) => gitUpdateBranch(folderPath, fullName, isRemote, creds),
-            { folderPath }
+            (creds) =>
+              gitUpdateBranch(effectiveRepoPath, fullName, isRemote, creds),
+            { folderPath: effectiveRepoPath }
           ),
         describePullResult
       )
     },
-    [describePullResult, folderPath, runGitTask, t, withCredentialRetry]
+    [describePullResult, effectiveRepoPath, runGitTask, t, withCredentialRetry]
   )
 
   // Window openers report their own failure — they don't touch the repo, so
@@ -267,23 +284,31 @@ export function useGitQuickActions({
     [folderId, pushAlert]
   )
 
+  const nestedRepoParam = isNestedRepo ? effectiveRepoPath : undefined
+
   const openCommit = useCallback(() => {
-    openWindow(openCommitWindow, t("toasts.openCommitWindowFailed"))
-  }, [openWindow, t])
+    openWindow(
+      (id) => openCommitWindow(id, nestedRepoParam),
+      t("toasts.openCommitWindowFailed")
+    )
+  }, [nestedRepoParam, openWindow, t])
 
   const openPush = useCallback(
     (branch?: string) => {
       openWindow(
-        (id) => openPushWindow(id, branch),
+        (id) => openPushWindow(id, branch, nestedRepoParam),
         t("toasts.openPushWindowFailed")
       )
     },
-    [openWindow, t]
+    [nestedRepoParam, openWindow, t]
   )
 
   const openUnstash = useCallback(() => {
-    openWindow(openStashWindow, t("toasts.openStashWindowFailed"))
-  }, [openWindow, t])
+    openWindow(
+      (id) => openStashWindow(id, nestedRepoParam),
+      t("toasts.openStashWindowFailed")
+    )
+  }, [nestedRepoParam, openWindow, t])
 
   const openStashDialog = useCallback(() => {
     if (!target) return
@@ -297,6 +322,7 @@ export function useGitQuickActions({
           conflictInfo={conflict?.info ?? null}
           folderId={conflict?.target.id ?? 0}
           folderPath={conflict?.target.path ?? ""}
+          repoPath={conflict?.target.nestedRepoPath}
           onClose={() => setConflict(null)}
           onResolved={() => {
             if (conflict) refreshTarget(conflict.target)

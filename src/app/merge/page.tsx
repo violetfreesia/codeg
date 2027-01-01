@@ -13,6 +13,10 @@ import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { getFolder } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  getPathBasename,
+  resolveScopedWindowRepoPath,
+} from "@/lib/workspace-git-repos"
 import type { FolderDetail } from "@/lib/types"
 import { RemoteConnectionGate } from "@/contexts/remote-connection-context"
 
@@ -34,6 +38,7 @@ function MergePageInner() {
   })
 
   const folderId = Number(searchParams.get("folderId") ?? "0")
+  const requestedRepoPath = searchParams.get("repoPath")?.trim() || null
   const operation = searchParams.get("operation") ?? "merge"
   const upstreamCommit = searchParams.get("upstreamCommit") ?? undefined
   const normalizedFolderId = Number.isFinite(folderId) ? folderId : 0
@@ -81,7 +86,14 @@ function MergePageInner() {
     }
   }, [hasValidFolderId, normalizedFolderId])
 
-  const pageTitle = folder ? `${t("title")} · ${folder.name}` : t("title")
+  const effectivePath = folder
+    ? resolveScopedWindowRepoPath(folder.path, requestedRepoPath)
+    : ""
+  const displayName =
+    folder && effectivePath !== folder.path
+      ? getPathBasename(effectivePath)
+      : (folder?.name ?? "")
+  const pageTitle = folder ? `${t("title")} · ${displayName}` : t("title")
 
   useEffect(() => {
     document.title = `${pageTitle} - codeg`
@@ -93,7 +105,7 @@ function MergePageInner() {
         center={
           <div className="text-sm font-semibold tracking-tight">
             {t("title")}
-            {hasValidFolderId && folder ? ` · ${folder.name}` : ""}
+            {hasValidFolderId && folder ? ` · ${displayName}` : ""}
           </div>
         }
       />
@@ -115,7 +127,7 @@ function MergePageInner() {
         ) : folder ? (
           <MergeWorkspace
             folderId={normalizedFolderId}
-            folderPath={folder.path}
+            folderPath={effectivePath}
             operation={operation}
             upstreamCommit={upstreamCommit}
             onCompleted={closeWindow}

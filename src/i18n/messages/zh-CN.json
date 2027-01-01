@@ -4474,6 +4474,18 @@
     },
     "toasts": {
       "cloneFailed": "克隆仓库失败"
+    },
+    "multiRepo": {
+      "selectRepo": "选择仓库",
+      "allReposCount": "全部仓库 ({count})",
+      "searchReposPlaceholder": "筛选仓库...",
+      "noMatchingRepos": "没有匹配的仓库",
+      "repoActions": "{name} 的操作",
+      "quickCommitHere": "快速提交",
+      "committingTo": "提交到 {name}",
+      "dirtyReposSummary": "{dirty} / {total} 个有改动",
+      "allCleanSummary": "{total} 个仓库无改动",
+      "cleanReposSection": "无改动仓库 ({count})"
     }
   },
   "ProjectBoot": {

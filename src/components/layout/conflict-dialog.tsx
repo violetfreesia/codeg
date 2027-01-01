@@ -28,6 +28,8 @@ interface ConflictDialogProps {
   conflictInfo: GitConflictInfo | null
   folderId: number
   folderPath: string
+  /** Optional nested repository path; omitted for single-repo workspaces. */
+  repoPath?: string | null
   onClose: () => void
   onResolved: () => void
 }
@@ -36,6 +38,7 @@ export function ConflictDialog({
   conflictInfo,
   folderId,
   folderPath,
+  repoPath,
   onClose,
   onResolved,
 }: ConflictDialogProps) {
@@ -162,7 +165,12 @@ export function ConflictDialog({
 
   async function handleOpenMergeTool() {
     try {
-      await openMergeWindow(folderId, operation, conflictInfo?.upstream_commit)
+      await openMergeWindow(
+        folderId,
+        operation,
+        conflictInfo?.upstream_commit,
+        repoPath ?? undefined
+      )
     } catch (err) {
       toast.error(toErrorMessage(err))
     }

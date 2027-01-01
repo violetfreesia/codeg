@@ -15,27 +15,45 @@
 
 export type FileTabIdParts =
   | { kind: "file"; path: string }
-  | { kind: "diff-working-all"; folderId: number }
-  | { kind: "diff-working"; folderId: number; path: string }
-  | { kind: "diff-working-unified"; folderId: number; path: string }
-  | { kind: "diff-working-overview"; folderId: number; path: string }
+  | { kind: "diff-working-all"; folderId: number; repoPath?: string | null }
+  | {
+      kind: "diff-working"
+      folderId: number
+      path: string
+      repoPath?: string | null
+    }
+  | {
+      kind: "diff-working-unified"
+      folderId: number
+      path: string
+      repoPath?: string | null
+    }
+  | {
+      kind: "diff-working-overview"
+      folderId: number
+      path: string
+      repoPath?: string | null
+    }
   | {
       kind: "diff-branch"
       folderId: number
       branch: string
       path: string | null
+      repoPath?: string | null
     }
   | {
       kind: "diff-branch-overview"
       folderId: number
       branch: string
       path: string | null
+      repoPath?: string | null
     }
   | {
       kind: "diff-commit"
       folderId: number
       commit: string
       path: string | null
+      repoPath?: string | null
     }
   | { kind: "diff-session"; folderId: number; groupLabel: string; path: string }
   | { kind: "diff-external-conflict"; path: string }
@@ -69,24 +87,51 @@ function decodeNullableToken(token: string): string | null {
   return token === "" ? null : decodeToken(token)
 }
 
+function encodeOptionalRepoSuffix(repoPath?: string | null): string {
+  const trimmed = repoPath?.trim()
+  return trimmed ? `:repo:${encodeToken(trimmed)}` : ""
+}
+
+function extractFixedWithOptionalRepo(
+  tail: string[],
+  expectedArgs: number,
+  allowRepoSuffix = true
+): { args: string[]; repoPath?: string } | null {
+  if (tail.length === expectedArgs) {
+    return { args: tail }
+  }
+  if (
+    allowRepoSuffix &&
+    tail.length === expectedArgs + 2 &&
+    tail[expectedArgs] === "repo" &&
+    tail[expectedArgs + 1]
+  ) {
+    return {
+      args: tail.slice(0, expectedArgs),
+      repoPath: decodeToken(tail[expectedArgs + 1]),
+    }
+  }
+  return null
+}
+
 export function buildFileTabId(parts: FileTabIdParts): string {
   switch (parts.kind) {
     case "file":
       return `file:${encodeToken(parts.path)}`
     case "diff-working-all":
-      return `diff:working-all:${parts.folderId}`
+      return `diff:working-all:${parts.folderId}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-working":
-      return `diff:working:${parts.folderId}:${encodeToken(parts.path)}`
+      return `diff:working:${parts.folderId}:${encodeToken(parts.path)}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-working-unified":
-      return `diff:working-unified:${parts.folderId}:${encodeToken(parts.path)}`
+      return `diff:working-unified:${parts.folderId}:${encodeToken(parts.path)}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-working-overview":
-      return `diff:working-overview:${parts.folderId}:${encodeToken(parts.path)}`
+      return `diff:working-overview:${parts.folderId}:${encodeToken(parts.path)}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-branch":
-      return `diff:branch:${parts.folderId}:${encodeToken(parts.branch)}:${encodeNullableToken(parts.path)}`
+      return `diff:branch:${parts.folderId}:${encodeToken(parts.branch)}:${encodeNullableToken(parts.path)}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-branch-overview":
-      return `diff:branch-overview:${parts.folderId}:${encodeToken(parts.branch)}:${encodeNullableToken(parts.path)}`
+      return `diff:branch-overview:${parts.folderId}:${encodeToken(parts.branch)}:${encodeNullableToken(parts.path)}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-commit":
-      return `diff:commit:${parts.folderId}:${encodeToken(parts.commit)}:${encodeNullableToken(parts.path)}`
+      return `diff:commit:${parts.folderId}:${encodeToken(parts.commit)}:${encodeNullableToken(parts.path)}${encodeOptionalRepoSuffix(parts.repoPath)}`
     case "diff-session":
       return `diff:session:${parts.folderId}:${encodeToken(parts.groupLabel)}:${encodeToken(parts.path)}`
     case "diff-external-conflict":
@@ -135,67 +180,91 @@ export function parseFileTabId(id: string): FileTabIdParts | null {
 
   const folderId = parseFolderIdSegment(segments[2])
   if (folderId == null) return null
-  const tail = segments.slice(3)
+  const rawTail = segments.slice(3)
 
   switch (variant) {
-    case "working-all":
-      return tail.length === 0 ? { kind: "diff-working-all", folderId } : null
-    case "working":
-      return tail.length === 1
-        ? { kind: "diff-working", folderId, path: decodeToken(tail[0]) }
-        : null
-    case "working-unified":
-      return tail.length === 1
-        ? {
-            kind: "diff-working-unified",
-            folderId,
-            path: decodeToken(tail[0]),
-          }
-        : null
-    case "working-overview":
-      return tail.length === 1
-        ? {
-            kind: "diff-working-overview",
-            folderId,
-            path: decodeToken(tail[0]),
-          }
-        : null
-    case "branch":
-      return tail.length === 2
-        ? {
-            kind: "diff-branch",
-            folderId,
-            branch: decodeToken(tail[0]),
-            path: decodeNullableToken(tail[1]),
-          }
-        : null
-    case "branch-overview":
-      return tail.length === 2
-        ? {
-            kind: "diff-branch-overview",
-            folderId,
-            branch: decodeToken(tail[0]),
-            path: decodeNullableToken(tail[1]),
-          }
-        : null
-    case "commit":
-      return tail.length === 2
-        ? {
-            kind: "diff-commit",
-            folderId,
-            commit: decodeToken(tail[0]),
-            path: decodeNullableToken(tail[1]),
-          }
-        : null
-    case "session":
-      return tail.length === 2
-        ? {
-            kind: "diff-session",
-            folderId,
-            groupLabel: decodeToken(tail[0]),
-            path: decodeToken(tail[1]),
-          }
-        : null
+    case "working-all": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 0)
+      if (!parsed) return null
+      return {
+        kind: "diff-working-all",
+        folderId,
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "working": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 1)
+      if (!parsed) return null
+      return {
+        kind: "diff-working",
+        folderId,
+        path: decodeToken(parsed.args[0]),
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "working-unified": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 1)
+      if (!parsed) return null
+      return {
+        kind: "diff-working-unified",
+        folderId,
+        path: decodeToken(parsed.args[0]),
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "working-overview": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 1)
+      if (!parsed) return null
+      return {
+        kind: "diff-working-overview",
+        folderId,
+        path: decodeToken(parsed.args[0]),
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "branch": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 2)
+      if (!parsed) return null
+      return {
+        kind: "diff-branch",
+        folderId,
+        branch: decodeToken(parsed.args[0]),
+        path: decodeNullableToken(parsed.args[1]),
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "branch-overview": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 2)
+      if (!parsed) return null
+      return {
+        kind: "diff-branch-overview",
+        folderId,
+        branch: decodeToken(parsed.args[0]),
+        path: decodeNullableToken(parsed.args[1]),
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "commit": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 2)
+      if (!parsed) return null
+      return {
+        kind: "diff-commit",
+        folderId,
+        commit: decodeToken(parsed.args[0]),
+        path: decodeNullableToken(parsed.args[1]),
+        ...(parsed.repoPath ? { repoPath: parsed.repoPath } : {}),
+      }
+    }
+    case "session": {
+      const parsed = extractFixedWithOptionalRepo(rawTail, 2, false)
+      if (!parsed) return null
+      return {
+        kind: "diff-session",
+        folderId,
+        groupLabel: decodeToken(parsed.args[0]),
+        path: decodeToken(parsed.args[1]),
+      }
+    }
     default:
       return null
   }

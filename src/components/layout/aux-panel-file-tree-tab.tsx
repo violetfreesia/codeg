@@ -15,7 +15,7 @@ import {
 } from "react"
 import { revealItemInDir, subscribe } from "@/lib/platform"
 import ignore from "ignore"
-import { Check, ChevronRight, Link2 } from "lucide-react"
+import { Check, ChevronRight, GitBranch, Link2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -68,7 +68,9 @@ import {
   type FolderLinksChanged,
   type GitBranchList,
   type GitStatusEntry,
+  type WorkspaceNestedRepo,
 } from "@/lib/types"
+import { resolveRepoForWorkspacePath } from "@/lib/workspace-git-repos"
 import {
   FileTree,
   FileTreeFolder,
@@ -612,6 +614,8 @@ interface RenderNodeProps {
   activeSessionTabId: string | null
   dnd: TreeDndHandlers
   gitEnabled: boolean
+  isMultiRepo: boolean
+  nestedReposByPath: ReadonlyMap<string, WorkspaceNestedRepo>
   webMode: boolean
   folderUploadSupported: boolean
   gitStatusByPath: ReadonlyMap<string, string>
@@ -623,7 +627,7 @@ interface RenderNodeProps {
   onOpenFilePreview: (path: string) => void
   onOpenFileDiff: (path: string) => void
   onOpenDirDiff: (path: string) => void
-  onOpenCommitWindow: () => void
+  onOpenCommitWindow: (path?: string) => void
   onRequestCompareWithBranch: (target: FileActionTarget) => void
   onRequestRollback: (target: FileActionTarget) => void
   onOpenDirInTerminal: (dirPath: string, fileName: string) => Promise<void>
@@ -645,6 +649,8 @@ function RenderNode({
   activeSessionTabId,
   dnd,
   gitEnabled,
+  isMultiRepo,
+  nestedReposByPath,
   webMode,
   folderUploadSupported,
   gitStatusByPath,
@@ -684,6 +690,10 @@ function RenderNode({
   const isLinkedDir = node.kind === "dir" && node.symlink === true
   const isGitignoreIgnored =
     ancestorGitignoreIgnored || gitignoreIgnoredPaths.has(node.path)
+  const firstSegment = node.path.split("/")[0] ?? ""
+  const nodeBelongsToRepo = !isMultiRepo || nestedReposByPath.has(firstSegment)
+  const nestedRepoAtNode =
+    node.kind === "dir" ? (nestedReposByPath.get(node.path) ?? null) : null
 
   const systemExplorerLabel =
     typeof navigator === "undefined"
@@ -701,7 +711,8 @@ function RenderNode({
       gitStatusByPath.get(node.path) ?? (ancestorUntracked ? "??" : undefined)
     const absolutePath = joinFsPath(workspacePath, node.path)
     const dirPath = parentDir(absolutePath)
-    const isGitMenuDisabled = !gitEnabled || isGitignoreIgnored
+    const isGitMenuDisabled =
+      !gitEnabled || !nodeBelongsToRepo || isGitignoreIgnored
 
     const handleAttachToSession = () => {
       if (!activeSessionTabId) return
@@ -795,7 +806,7 @@ function RenderNode({
             </ContextMenuSubTrigger>
             <ContextMenuSubContent>
               <ContextMenuItem
-                onSelect={() => onOpenCommitWindow()}
+                onSelect={() => onOpenCommitWindow(node.path)}
                 disabled={isGitMenuDisabled}
               >
                 {t("actions.commitCode")}
@@ -888,7 +899,8 @@ function RenderNode({
   const dirHasChanges =
     !isGitignoreIgnored &&
     (gitChangedDirPaths.has(node.path) || isThisDirUntracked)
-  const isGitMenuDisabled = !gitEnabled || isGitignoreIgnored
+  const isGitMenuDisabled =
+    !gitEnabled || !nodeBelongsToRepo || isGitignoreIgnored
   const shouldRenderChildren = expandedPaths.has(node.path)
 
   const handleAttachDirToSession = () => {
@@ -931,11 +943,31 @@ function RenderNode({
           name={node.name}
           actions={<RowMoreButton />}
           suffix={
-            isLinkedDir ? (
-              <Link2
-                className="h-3 w-3 shrink-0 text-muted-foreground"
-                aria-label={t("linkedFolder")}
-              />
+            isLinkedDir || nestedRepoAtNode ? (
+              <span className="inline-flex shrink-0 items-center gap-1">
+                {nestedRepoAtNode &&
+                  (nestedRepoAtNode.branch || nestedRepoAtNode.short_sha) && (
+                    <span
+                      className="inline-flex max-w-[5.5rem] items-center gap-0.5 rounded bg-muted/80 px-1 py-0.25 text-3xs text-muted-foreground"
+                      title={
+                        nestedRepoAtNode.branch ??
+                        nestedRepoAtNode.short_sha ??
+                        undefined
+                      }
+                    >
+                      <GitBranch className="size-2.5 shrink-0" />
+                      <span className="truncate">
+                        {nestedRepoAtNode.branch ?? nestedRepoAtNode.short_sha}
+                      </span>
+                    </span>
+                  )}
+                {isLinkedDir && (
+                  <Link2
+                    className="h-3 w-3 shrink-0 text-muted-foreground"
+                    aria-label={t("linkedFolder")}
+                  />
+                )}
+              </span>
             ) : undefined
           }
           nameClassName={
@@ -997,6 +1029,8 @@ function RenderNode({
                   activeSessionTabId={activeSessionTabId}
                   dnd={dnd}
                   gitEnabled={gitEnabled}
+                  isMultiRepo={isMultiRepo}
+                  nestedReposByPath={nestedReposByPath}
                   webMode={webMode}
                   folderUploadSupported={folderUploadSupported}
                   gitStatusByPath={gitStatusByPath}
@@ -1051,7 +1085,7 @@ function RenderNode({
           </ContextMenuSubTrigger>
           <ContextMenuSubContent>
             <ContextMenuItem
-              onSelect={() => onOpenCommitWindow()}
+              onSelect={() => onOpenCommitWindow(node.path)}
               disabled={isGitMenuDisabled}
             >
               {t("actions.commitCode")}
@@ -1431,6 +1465,37 @@ export function FileTreeTab() {
     )
   }, [folder?.path, workspaceState.tree])
 
+  const nestedRepos = workspaceState.nestedRepos
+  const isMultiRepo = !workspaceState.isGitRepo && nestedRepos.length > 0
+  const nestedReposByPath = useMemo(() => {
+    const map = new Map<string, WorkspaceNestedRepo>()
+    for (const repo of nestedRepos) {
+      map.set(repo.rel_path, repo)
+    }
+    return map
+  }, [nestedRepos])
+
+  const resolveGitTarget = useCallback(
+    (targetPath: string): { repoPath: string; relPath: string } | null => {
+      const rootPath = folder?.path
+      if (!rootPath) return null
+      if (!isMultiRepo) {
+        return { repoPath: rootPath, relPath: targetPath }
+      }
+      const matched = resolveRepoForWorkspacePath(
+        rootPath,
+        nestedRepos,
+        targetPath
+      )
+      if (!matched) return null
+      return {
+        repoPath: matched.repoPath,
+        relPath: matched.relPathInRepo || ".",
+      }
+    },
+    [folder?.path, isMultiRepo, nestedRepos]
+  )
+
   useEffect(() => {
     const nextStatusByPath = new Map<string, string>()
     for (const entry of workspaceState.git) {
@@ -1440,8 +1505,8 @@ export function FileTreeTab() {
     // no-folder reset), so they are not purely derived from the store.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- mirrors external workspace store, also written by fetchTree
     setGitStatusByPath(nextStatusByPath)
-    setGitEnabled(true)
-  }, [workspaceState.git])
+    setGitEnabled(workspaceState.isGitRepo || nestedRepos.length > 0)
+  }, [nestedRepos.length, workspaceState.git, workspaceState.isGitRepo])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- mirrors external workspace store, also written by fetchTree
@@ -2138,15 +2203,25 @@ export function FileTreeTab() {
     [createTerminalInDirectory, t]
   )
 
-  const handleOpenCommitWindow = useCallback(() => {
-    if (!folder) return
-    openCommitWindow(folder.id).catch((error) => {
-      const message = toErrorMessage(error)
-      toast.error(t("toasts.openCommitWindowFailed"), {
-        description: message,
+  const handleOpenCommitWindow = useCallback(
+    (targetPath?: string) => {
+      if (!folder) return
+      let scopedRepoPath: string | undefined
+      if (isMultiRepo) {
+        if (!targetPath) return
+        const resolved = resolveGitTarget(targetPath)
+        if (!resolved) return
+        scopedRepoPath = resolved.repoPath
+      }
+      openCommitWindow(folder.id, scopedRepoPath).catch((error) => {
+        const message = toErrorMessage(error)
+        toast.error(t("toasts.openCommitWindowFailed"), {
+          description: message,
+        })
       })
-    })
-  }, [folder, t])
+    },
+    [folder, isMultiRepo, resolveGitTarget, t]
+  )
 
   const handleRequestCreate = useCallback(
     (parentPath: string, kind: "file" | "dir") => {
@@ -2295,9 +2370,10 @@ export function FileTreeTab() {
 
   const openDirectoryGitActionDialog = useCallback(
     async (action: DirectoryGitAction, target: FileActionTarget) => {
-      const folderPath = folder?.path
-      if (!folderPath) return
+      const resolved = resolveGitTarget(target.path)
+      if (!resolved) return
       const gen = loadGenRef.current
+      const scopedTargetPath = resolved.relPath === "." ? "" : resolved.relPath
       setDirectoryGitActionType(action)
       setDirectoryGitActionTarget(target)
       setDirectoryGitCandidates([])
@@ -2307,14 +2383,14 @@ export function FileTreeTab() {
       setDirectoryGitLoading(true)
 
       try {
-        const statusEntries = await gitStatus(folderPath)
+        const statusEntries = await gitStatus(resolved.repoPath)
         // Bail if the folder switched while this request was in flight — writing
         // now would clobber (or, on an empty result, close) a dialog reopened
         // under the new folder.
         if (gen !== loadGenRef.current) return
         const scopedEntries = scopeGitStatusEntriesForDirectory(
           statusEntries,
-          target.path
+          scopedTargetPath
         )
         const candidates = filterDirectoryGitCandidates(scopedEntries, action)
         if (candidates.length === 0) {
@@ -2327,7 +2403,7 @@ export function FileTreeTab() {
           return
         }
 
-        const treeNodes = buildDirectoryGitTree(candidates, target.path)
+        const treeNodes = buildDirectoryGitTree(candidates, scopedTargetPath)
         const expanded = collectDirectoryGitTreeExpandedPaths(treeNodes)
         expanded.add(DIRECTORY_GIT_TREE_ROOT_PATH)
 
@@ -2347,7 +2423,7 @@ export function FileTreeTab() {
         if (gen === loadGenRef.current) setDirectoryGitLoading(false)
       }
     },
-    [folder?.path, resetDirectoryGitActionDialog, t]
+    [resetDirectoryGitActionDialog, resolveGitTarget, t]
   )
 
   const handleRequestRollback = useCallback(
@@ -2367,10 +2443,10 @@ export function FileTreeTab() {
         await openDirectoryGitActionDialog("add", target)
         return
       }
-      const folderPath = folder?.path
-      if (!folderPath) return
+      const resolved = resolveGitTarget(target.path)
+      if (!resolved) return
       try {
-        await gitAddFiles(folderPath, [target.path])
+        await gitAddFiles(resolved.repoPath, [resolved.relPath])
         toast.success(t("toasts.addedToVcs", { name: target.name }))
         await fetchTree()
       } catch (error) {
@@ -2378,69 +2454,74 @@ export function FileTreeTab() {
         toast.error(t("toasts.addToVcsFailed"), { description: message })
       }
     },
-    [fetchTree, folder?.path, openDirectoryGitActionDialog, t]
+    [fetchTree, openDirectoryGitActionDialog, resolveGitTarget, t]
   )
 
-  const loadCompareBranches = useCallback(async () => {
-    const folderPath = folder?.path
-    if (!folderPath) {
-      setCompareBranchList({
-        local: [],
-        remote: [],
-        worktree_branches: [],
-        main_worktree_branch: null,
-      })
-      setCompareCurrentBranch(null)
-      return
-    }
-    const gen = loadGenRef.current
-    setCompareBranchLoading(true)
-    try {
-      const [branchesResult, currentBranchResult] = await Promise.allSettled([
-        gitListAllBranches(folderPath),
-        getGitBranch(folderPath),
-      ])
-      // Bail if the folder switched mid-flight — writing folder-A branches into a
-      // compare dialog reopened under folder B would let the user diff against the
-      // wrong repo's branch.
-      if (gen !== loadGenRef.current) return
-
-      if (branchesResult.status === "fulfilled") {
-        setCompareBranchList(branchesResult.value)
-      } else {
+  const loadCompareBranches = useCallback(
+    async (targetPath?: string) => {
+      const resolved = targetPath ? resolveGitTarget(targetPath) : null
+      const repoPath =
+        resolved?.repoPath ?? (!isMultiRepo ? folder?.path : null)
+      if (!repoPath) {
         setCompareBranchList({
           local: [],
           remote: [],
           worktree_branches: [],
           main_worktree_branch: null,
         })
-        const message = toErrorMessage(branchesResult.reason)
-        toast.error(t("toasts.loadBranchesFailed"), { description: message })
-      }
-
-      if (currentBranchResult.status === "fulfilled") {
-        setCompareCurrentBranch(currentBranchResult.value)
-      } else {
         setCompareCurrentBranch(null)
+        return
       }
-    } catch (error) {
-      // Same generation guard on the error path: a stale folder-A failure must
-      // not clobber (nor toggle the loading of) a compare dialog reopened under
-      // folder B.
-      if (gen !== loadGenRef.current) return
-      setCompareBranchList({
-        local: [],
-        remote: [],
-        worktree_branches: [],
-        main_worktree_branch: null,
-      })
-      setCompareCurrentBranch(null)
-      const message = toErrorMessage(error)
-      toast.error(t("toasts.loadBranchesFailed"), { description: message })
-    } finally {
-      if (gen === loadGenRef.current) setCompareBranchLoading(false)
-    }
-  }, [folder?.path, t])
+      const gen = ++loadGenRef.current
+      setCompareBranchLoading(true)
+      try {
+        const [branchesResult, currentBranchResult] = await Promise.allSettled([
+          gitListAllBranches(repoPath),
+          getGitBranch(repoPath),
+        ])
+        // Bail if the folder switched mid-flight — writing folder-A branches into a
+        // compare dialog reopened under folder B would let the user diff against the
+        // wrong repo's branch.
+        if (gen !== loadGenRef.current) return
+
+        if (branchesResult.status === "fulfilled") {
+          setCompareBranchList(branchesResult.value)
+        } else {
+          setCompareBranchList({
+            local: [],
+            remote: [],
+            worktree_branches: [],
+            main_worktree_branch: null,
+          })
+          const message = toErrorMessage(branchesResult.reason)
+          toast.error(t("toasts.loadBranchesFailed"), { description: message })
+        }
+
+        if (currentBranchResult.status === "fulfilled") {
+          setCompareCurrentBranch(currentBranchResult.value)
+        } else {
+          setCompareCurrentBranch(null)
+        }
+      } catch (error) {
+        // Same generation guard on the error path: a stale folder-A failure must
+        // not clobber (nor toggle the loading of) a compare dialog reopened under
+        // folder B.
+        if (gen !== loadGenRef.current) return
+        setCompareBranchList({
+          local: [],
+          remote: [],
+          worktree_branches: [],
+          main_worktree_branch: null,
+        })
+        setCompareCurrentBranch(null)
+        const message = toErrorMessage(error)
+        toast.error(t("toasts.loadBranchesFailed"), { description: message })
+      } finally {
+        if (gen === loadGenRef.current) setCompareBranchLoading(false)
+      }
+    },
+    [folder?.path, isMultiRepo, resolveGitTarget, t]
+  )
 
   const handleRequestCompareWithBranch = useCallback(
     (target: FileActionTarget) => {
@@ -2449,7 +2530,7 @@ export function FileTreeTab() {
       setCompareRecentOpen(true)
       setCompareLocalOpen(false)
       setCompareRemoteOpen(false)
-      void loadCompareBranches()
+      void loadCompareBranches(target.path)
     },
     [loadCompareBranches]
   )
@@ -2757,11 +2838,12 @@ export function FileTreeTab() {
   }, [deleteTarget, fetchTree, folder?.path, t])
 
   const handleRollbackConfirm = useCallback(async () => {
-    const folderPath = folder?.path
-    if (!folderPath || !rollbackTarget) return
+    if (!rollbackTarget) return
+    const resolved = resolveGitTarget(rollbackTarget.path)
+    if (!resolved) return
     setRollingBack(true)
     try {
-      await gitRollbackFile(folderPath, rollbackTarget.path)
+      await gitRollbackFile(resolved.repoPath, resolved.relPath)
       toast.success(t("toasts.rolledBack", { name: rollbackTarget.name }))
       setRollbackTarget(null)
       await fetchTree()
@@ -2771,11 +2853,12 @@ export function FileTreeTab() {
     } finally {
       setRollingBack(false)
     }
-  }, [fetchTree, folder?.path, rollbackTarget, t])
+  }, [fetchTree, resolveGitTarget, rollbackTarget, t])
 
   const handleDirectoryGitActionConfirm = useCallback(async () => {
-    const folderPath = folder?.path
-    if (!folderPath || !directoryGitActionType) return
+    if (!directoryGitActionType || !directoryGitActionTarget) return
+    const resolved = resolveGitTarget(directoryGitActionTarget.path)
+    if (!resolved) return
     if (directoryGitSelectedPaths.size === 0) return
 
     const selectedPaths = Array.from(directoryGitSelectedPaths)
@@ -2784,7 +2867,7 @@ export function FileTreeTab() {
 
     try {
       if (directoryGitActionType === "add") {
-        await gitAddFiles(folderPath, selectedPaths)
+        await gitAddFiles(resolved.repoPath, selectedPaths)
         toast.success(
           t("toasts.addedFilesToVcs", {
             count: selectedPaths.length,
@@ -2792,7 +2875,7 @@ export function FileTreeTab() {
         )
       } else {
         for (const filePath of selectedPaths) {
-          await gitRollbackFile(folderPath, filePath)
+          await gitRollbackFile(resolved.repoPath, filePath)
         }
         toast.success(
           t("toasts.rolledBackFiles", {
@@ -2818,11 +2901,12 @@ export function FileTreeTab() {
       setDirectoryGitSubmitting(false)
     }
   }, [
+    directoryGitActionTarget,
     directoryGitActionType,
     directoryGitSelectedPaths,
     fetchTree,
-    folder?.path,
     resetDirectoryGitActionDialog,
+    resolveGitTarget,
     t,
   ])
 
@@ -2830,14 +2914,20 @@ export function FileTreeTab() {
     async (branch: string) => {
       const nextBranch = branch.trim()
       if (!compareTarget || !nextBranch || comparing) return
+      const resolved = resolveGitTarget(compareTarget.path)
+      if (!resolved) return
+      const scopedRepoPath = isMultiRepo ? resolved.repoPath : undefined
       setComparing(true)
       try {
         if (compareTarget.kind === "dir") {
-          await openBranchDiff(nextBranch, compareTarget.path, {
+          await openBranchDiff(nextBranch, resolved.relPath, {
             mode: "overview",
+            repoPath: scopedRepoPath,
           })
         } else {
-          await openBranchDiff(nextBranch, compareTarget.path)
+          await openBranchDiff(nextBranch, resolved.relPath, {
+            repoPath: scopedRepoPath,
+          })
         }
         setCompareTarget(null)
         setCompareBranchFilter("")
@@ -2846,7 +2936,7 @@ export function FileTreeTab() {
         setComparing(false)
       }
     },
-    [compareTarget, comparing, openBranchDiff]
+    [compareTarget, comparing, isMultiRepo, openBranchDiff, resolveGitTarget]
   )
 
   const rootNodeName = useMemo(() => {
@@ -2962,6 +3052,8 @@ export function FileTreeTab() {
                             activeSessionTabId={activeSessionTabId}
                             dnd={treeDndValue}
                             gitEnabled={gitEnabled}
+                            isMultiRepo={isMultiRepo}
+                            nestedReposByPath={nestedReposByPath}
                             webMode={webMode}
                             folderUploadSupported={folderUploadSupported}
                             gitStatusByPath={gitStatusByPath}
@@ -2974,11 +3066,22 @@ export function FileTreeTab() {
                               void openFilePreview(path)
                             }}
                             onOpenFileDiff={(path) => {
-                              void openWorkingTreeDiff(path)
+                              const resolved = resolveGitTarget(path)
+                              if (!resolved) return
+                              void openWorkingTreeDiff(resolved.relPath, {
+                                repoPath: isMultiRepo
+                                  ? resolved.repoPath
+                                  : undefined,
+                              })
                             }}
                             onOpenDirDiff={(path) => {
-                              void openWorkingTreeDiff(path, {
+                              const resolved = resolveGitTarget(path)
+                              if (!resolved) return
+                              void openWorkingTreeDiff(resolved.relPath, {
                                 mode: "overview",
+                                repoPath: isMultiRepo
+                                  ? resolved.repoPath
+                                  : undefined,
                               })
                             }}
                             onOpenCommitWindow={handleOpenCommitWindow}
@@ -3022,19 +3125,21 @@ export function FileTreeTab() {
                         </ContextMenuSubContent>
                       </ContextMenuSub>
                       <ContextMenuSub>
-                        <ContextMenuSubTrigger disabled={!gitEnabled}>
+                        <ContextMenuSubTrigger
+                          disabled={!workspaceState.isGitRepo}
+                        >
                           {t("git")}
                         </ContextMenuSubTrigger>
                         <ContextMenuSubContent>
                           <ContextMenuItem
                             onSelect={() => handleOpenCommitWindow()}
-                            disabled={!gitEnabled}
+                            disabled={!workspaceState.isGitRepo}
                           >
                             {t("actions.commitCode")}
                           </ContextMenuItem>
                           <ContextMenuItem
                             onSelect={() => void handleAddToVcs(rootTarget)}
-                            disabled={!gitEnabled}
+                            disabled={!workspaceState.isGitRepo}
                           >
                             {t("actions.addToVcs")}
                           </ContextMenuItem>
@@ -3044,7 +3149,7 @@ export function FileTreeTab() {
                                 mode: "overview",
                               })
                             }
-                            disabled={!gitEnabled}
+                            disabled={!workspaceState.isGitRepo}
                           >
                             {tCommon("viewDiff")}
                           </ContextMenuItem>
@@ -3052,14 +3157,14 @@ export function FileTreeTab() {
                             onSelect={() =>
                               handleRequestCompareWithBranch(rootTarget)
                             }
-                            disabled={!gitEnabled}
+                            disabled={!workspaceState.isGitRepo}
                           >
                             {t("compareWithBranch")}
                           </ContextMenuItem>
                           <ContextMenuItem
                             variant="destructive"
                             onSelect={() => handleRequestRollback(rootTarget)}
-                            disabled={!gitEnabled}
+                            disabled={!workspaceState.isGitRepo}
                           >
                             {t("actions.rollback")}
                           </ContextMenuItem>

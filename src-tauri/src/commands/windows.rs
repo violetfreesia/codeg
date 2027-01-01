@@ -948,8 +948,41 @@ pub async fn open_folder_window(
     Ok(folder)
 }
 
+fn normalize_repo_path_param(repo_path: Option<String>) -> Option<String> {
+    repo_path
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn repo_window_label_suffix(repo_path: Option<&str>) -> String {
+    let Some(path) = repo_path else {
+        return String::new();
+    };
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("-{:08x}", (hash & 0xffff_ffff) as u32)
+}
+
+fn repo_window_display_name(repo_path: Option<&str>, fallback: &str) -> String {
+    repo_path
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn repo_path_query_param(repo_path: Option<&str>) -> String {
+    repo_path
+        .map(|value| format!("&repoPath={}", urlencoding::encode(value)))
+        .unwrap_or_default()
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn open_commit_window(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -958,11 +991,32 @@ pub async fn open_commit_window(
     folder_id: i32,
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
+    repo_path: Option<String>,
 ) -> Result<(), AppCommandError> {
     let owner_label = window.label().to_string();
+    let raw_repo_path = normalize_repo_path_param(repo_path);
+    let titles = resolve_window_titles(&db.conn, locale).await;
+    let (repo_path, window_title) = if remote_connection_id.is_some() {
+        (raw_repo_path, titles.commit.to_string())
+    } else {
+        let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
+            .await
+            .map_err(AppCommandError::from)?
+            .ok_or_else(|| {
+                AppCommandError::not_found(format!("Folder {folder_id} not found"))
+                    .with_detail(format!("folder_id={folder_id}"))
+            })?;
+        let validated = crate::git_repo::validate_workspace_repo_path(
+            std::path::Path::new(&folder.path),
+            raw_repo_path.as_deref(),
+        )?;
+        let display_name = repo_window_display_name(validated.as_deref(), &folder.name);
+        (validated, format!("{} - {}", titles.commit, display_name))
+    };
+    let repo_suffix = repo_window_label_suffix(repo_path.as_deref());
     let label = match remote_connection_id {
-        Some(remote_id) => format!("remote-commit-{remote_id}-{folder_id}"),
-        None => format!("commit-{folder_id}"),
+        Some(remote_id) => format!("remote-commit-{remote_id}-{folder_id}{repo_suffix}"),
+        None => format!("commit-{folder_id}{repo_suffix}"),
     };
 
     if let Some(existing) = app.get_webview_window(&label) {
@@ -974,21 +1028,11 @@ pub async fn open_commit_window(
         return Ok(());
     }
 
-    let titles = resolve_window_titles(&db.conn, locale).await;
-    let window_title = if remote_connection_id.is_some() {
-        titles.commit.to_string()
-    } else {
-        let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
-            .await
-            .map_err(AppCommandError::from)?
-            .ok_or_else(|| {
-                AppCommandError::not_found(format!("Folder {folder_id} not found"))
-                    .with_detail(format!("folder_id={folder_id}"))
-            })?;
-        format!("{} - {}", titles.commit, folder.name)
-    };
-    let (url_str, remote_window_id) =
-        route_with_new_remote_window(format!("commit?folderId={folder_id}"), remote_connection_id);
+    let repo_param = repo_path_query_param(repo_path.as_deref());
+    let (url_str, remote_window_id) = route_with_new_remote_window(
+        format!("commit?folderId={folder_id}{repo_param}"),
+        remote_connection_id,
+    );
     let url = WebviewUrl::App(url_str.into());
     let builder = WebviewWindowBuilder::new(&app, &label, url)
         .title(window_title)
@@ -1261,12 +1305,14 @@ pub fn restore_window_after_aux(app: &AppHandle, state: &AuxWindowState, aux_win
 
 pub struct MergeWindowState {
     owner_by_merge_label: Mutex<HashMap<String, String>>,
+    repo_path_by_merge_label: Mutex<HashMap<String, (i32, Option<String>)>>,
 }
 
 impl MergeWindowState {
     pub fn new() -> Self {
         Self {
             owner_by_merge_label: Mutex::new(HashMap::new()),
+            repo_path_by_merge_label: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1274,6 +1320,19 @@ impl MergeWindowState {
         if let Ok(mut owners) = self.owner_by_merge_label.lock() {
             owners.insert(merge_label, owner_label);
         }
+    }
+
+    fn set_target(&self, merge_label: String, folder_id: i32, repo_path: Option<String>) {
+        if let Ok(mut targets) = self.repo_path_by_merge_label.lock() {
+            targets.insert(merge_label, (folder_id, repo_path));
+        }
+    }
+
+    fn take_target(&self, merge_label: &str) -> Option<(i32, Option<String>)> {
+        self.repo_path_by_merge_label
+            .lock()
+            .ok()
+            .and_then(|mut targets| targets.remove(merge_label))
     }
 
     fn take_owner(&self, merge_label: &str) -> Option<String> {
@@ -1303,25 +1362,13 @@ pub async fn open_merge_window(
     upstream_commit: Option<String>,
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
+    repo_path: Option<String>,
 ) -> Result<(), AppCommandError> {
     let owner_label = window.label().to_string();
-    let label = match remote_connection_id {
-        Some(remote_id) => format!("remote-merge-{remote_id}-{folder_id}"),
-        None => format!("merge-{folder_id}"),
-    };
-
-    if let Some(existing) = app.get_webview_window(&label) {
-        state.set_owner(label.clone(), owner_label);
-        let _ = existing.unminimize();
-        existing
-            .set_focus()
-            .map_err(|e| AppCommandError::window("Failed to focus merge window", e.to_string()))?;
-        return Ok(());
-    }
-
+    let raw_repo_path = normalize_repo_path_param(repo_path);
     let titles = resolve_window_titles(&db.conn, locale).await;
-    let window_title = if remote_connection_id.is_some() {
-        titles.merge.to_string()
+    let (repo_path, window_title) = if remote_connection_id.is_some() {
+        (raw_repo_path, titles.merge.to_string())
     } else {
         let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
             .await
@@ -1330,12 +1377,36 @@ pub async fn open_merge_window(
                 AppCommandError::not_found(format!("Folder {folder_id} not found"))
                     .with_detail(format!("folder_id={folder_id}"))
             })?;
-        format!("{} - {}", titles.merge, folder.name)
+        let validated = crate::git_repo::validate_workspace_repo_path(
+            std::path::Path::new(&folder.path),
+            raw_repo_path.as_deref(),
+        )?;
+        let display_name = repo_window_display_name(validated.as_deref(), &folder.name);
+        (validated, format!("{} - {}", titles.merge, display_name))
     };
+    let repo_suffix = repo_window_label_suffix(repo_path.as_deref());
+    let label = match remote_connection_id {
+        Some(remote_id) => format!("remote-merge-{remote_id}-{folder_id}{repo_suffix}"),
+        None => format!("merge-{folder_id}{repo_suffix}"),
+    };
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        state.set_owner(label.clone(), owner_label);
+        if remote_connection_id.is_none() {
+            state.set_target(label, folder_id, repo_path);
+        }
+        let _ = existing.unminimize();
+        existing
+            .set_focus()
+            .map_err(|e| AppCommandError::window("Failed to focus merge window", e.to_string()))?;
+        return Ok(());
+    }
+
     let mut url_str = format!("merge?folderId={folder_id}&operation={operation}");
     if let Some(ref commit) = upstream_commit {
         url_str.push_str(&format!("&upstreamCommit={commit}"));
     }
+    url_str.push_str(&repo_path_query_param(repo_path.as_deref()));
     let (url_str, remote_window_id) = route_with_new_remote_window(url_str, remote_connection_id);
     let url = WebviewUrl::App(url_str.into());
     let builder = WebviewWindowBuilder::new(&app, &label, url)
@@ -1351,7 +1422,10 @@ pub async fn open_merge_window(
         .map_err(|e| AppCommandError::window("Failed to open merge window", e.to_string()))?;
     register_remote_window_cleanup(&app, &merge_window, remote_window_id.as_deref());
     post_window_setup(&merge_window);
-    state.set_owner(label, owner_label);
+    state.set_owner(label.clone(), owner_label);
+    if remote_connection_id.is_none() {
+        state.set_target(label, folder_id, repo_path);
+    }
     merge_window
         .set_focus()
         .map_err(|e| AppCommandError::window("Failed to focus merge window", e.to_string()))?;
@@ -1373,29 +1447,45 @@ pub fn restore_window_after_merge(
 /// completing or aborting. Checks if MERGE_HEAD exists, aborts the merge,
 /// and notifies the parent window.
 pub async fn cleanup_dangling_merge(app: &AppHandle, merge_window_label: &str) {
-    let folder_id: i32 = match merge_window_label
-        .strip_prefix("merge-")
-        .and_then(|s| s.parse().ok())
-    {
-        Some(id) => id,
-        None => return,
+    let tracked_target = app
+        .try_state::<MergeWindowState>()
+        .and_then(|state| state.take_target(merge_window_label));
+
+    let (folder_id, override_repo_path) = match tracked_target {
+        Some(target) => target,
+        None => {
+            // Only fall back to the DB folder path for plain single-repo labels
+            // (`merge-<folder_id>`). Nested-repo labels (`merge-<id>-<hash>`)
+            // carry their target exclusively in `MergeWindowState`; if it is
+            // already absent, a prior CloseRequested event already ran cleanup.
+            let Some(id) = merge_window_label
+                .strip_prefix("merge-")
+                .and_then(|s| s.parse::<i32>().ok())
+            else {
+                return;
+            };
+            (id, None)
+        }
     };
 
-    let db = match app.try_state::<AppDatabase>() {
-        Some(db) => db,
-        None => return,
-    };
-
-    let folder =
-        match crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id).await {
-            Ok(Some(f)) => f,
-            _ => return,
+    let target_path = if let Some(repo_path) = override_repo_path {
+        repo_path
+    } else {
+        let db = match app.try_state::<AppDatabase>() {
+            Some(db) => db,
+            None => return,
         };
+
+        match crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id).await {
+            Ok(Some(f)) => f.path,
+            _ => return,
+        }
+    };
 
     // Check if MERGE_HEAD exists
     let check = crate::process::tokio_command("git")
         .args(["rev-parse", "--verify", "MERGE_HEAD"])
-        .current_dir(&folder.path)
+        .current_dir(&target_path)
         .output()
         .await;
     let has_merge_head = check.map(|o| o.status.success()).unwrap_or(false);
@@ -1403,7 +1493,7 @@ pub async fn cleanup_dangling_merge(app: &AppHandle, merge_window_label: &str) {
     if has_merge_head {
         let _ = crate::process::tokio_command("git")
             .args(["merge", "--abort"])
-            .current_dir(&folder.path)
+            .current_dir(&target_path)
             .output()
             .await;
 
@@ -1418,6 +1508,7 @@ pub async fn cleanup_dangling_merge(app: &AppHandle, merge_window_label: &str) {
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn open_stash_window(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -1426,11 +1517,32 @@ pub async fn open_stash_window(
     folder_id: i32,
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
+    repo_path: Option<String>,
 ) -> Result<(), AppCommandError> {
     let owner_label = window.label().to_string();
+    let raw_repo_path = normalize_repo_path_param(repo_path);
+    let titles = resolve_window_titles(&db.conn, locale).await;
+    let (repo_path, window_title) = if remote_connection_id.is_some() {
+        (raw_repo_path, titles.stash.to_string())
+    } else {
+        let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
+            .await
+            .map_err(AppCommandError::from)?
+            .ok_or_else(|| {
+                AppCommandError::not_found(format!("Folder {folder_id} not found"))
+                    .with_detail(format!("folder_id={folder_id}"))
+            })?;
+        let validated = crate::git_repo::validate_workspace_repo_path(
+            std::path::Path::new(&folder.path),
+            raw_repo_path.as_deref(),
+        )?;
+        let display_name = repo_window_display_name(validated.as_deref(), &folder.name);
+        (validated, format!("{} - {}", titles.stash, display_name))
+    };
+    let repo_suffix = repo_window_label_suffix(repo_path.as_deref());
     let label = match remote_connection_id {
-        Some(remote_id) => format!("remote-stash-{remote_id}-{folder_id}"),
-        None => format!("stash-{folder_id}"),
+        Some(remote_id) => format!("remote-stash-{remote_id}-{folder_id}{repo_suffix}"),
+        None => format!("stash-{folder_id}{repo_suffix}"),
     };
 
     if let Some(existing) = app.get_webview_window(&label) {
@@ -1443,21 +1555,11 @@ pub async fn open_stash_window(
         return Ok(());
     }
 
-    let titles = resolve_window_titles(&db.conn, locale).await;
-    let window_title = if remote_connection_id.is_some() {
-        titles.stash.to_string()
-    } else {
-        let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
-            .await
-            .map_err(AppCommandError::from)?
-            .ok_or_else(|| {
-                AppCommandError::not_found(format!("Folder {folder_id} not found"))
-                    .with_detail(format!("folder_id={folder_id}"))
-            })?;
-        format!("{} - {}", titles.stash, folder.name)
-    };
-    let (url_str, remote_window_id) =
-        route_with_new_remote_window(format!("stash?folderId={folder_id}"), remote_connection_id);
+    let repo_param = repo_path_query_param(repo_path.as_deref());
+    let (url_str, remote_window_id) = route_with_new_remote_window(
+        format!("stash?folderId={folder_id}{repo_param}"),
+        remote_connection_id,
+    );
     let url = WebviewUrl::App(url_str.into());
     let builder = WebviewWindowBuilder::new(&app, &label, url)
         .title(window_title)
@@ -1491,11 +1593,32 @@ pub async fn open_push_window(
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
     branch: Option<String>,
+    repo_path: Option<String>,
 ) -> Result<(), AppCommandError> {
     let owner_label = window.label().to_string();
+    let raw_repo_path = normalize_repo_path_param(repo_path);
+    let titles = resolve_window_titles(&db.conn, locale).await;
+    let (repo_path, window_title) = if remote_connection_id.is_some() {
+        (raw_repo_path, titles.push.to_string())
+    } else {
+        let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
+            .await
+            .map_err(AppCommandError::from)?
+            .ok_or_else(|| {
+                AppCommandError::not_found(format!("Folder {folder_id} not found"))
+                    .with_detail(format!("folder_id={folder_id}"))
+            })?;
+        let validated = crate::git_repo::validate_workspace_repo_path(
+            std::path::Path::new(&folder.path),
+            raw_repo_path.as_deref(),
+        )?;
+        let display_name = repo_window_display_name(validated.as_deref(), &folder.name);
+        (validated, format!("{} - {}", titles.push, display_name))
+    };
+    let repo_suffix = repo_window_label_suffix(repo_path.as_deref());
     let label = match remote_connection_id {
-        Some(remote_id) => format!("remote-push-{remote_id}-{folder_id}"),
-        None => format!("push-{folder_id}"),
+        Some(remote_id) => format!("remote-push-{remote_id}-{folder_id}{repo_suffix}"),
+        None => format!("push-{folder_id}{repo_suffix}"),
     };
     let branch = branch.filter(|value| !value.trim().is_empty());
 
@@ -1531,27 +1654,15 @@ pub async fn open_push_window(
         return Ok(());
     }
 
-    let titles = resolve_window_titles(&db.conn, locale).await;
-    let window_title = if remote_connection_id.is_some() {
-        titles.push.to_string()
-    } else {
-        let folder = crate::db::service::folder_service::get_folder_by_id(&db.conn, folder_id)
-            .await
-            .map_err(AppCommandError::from)?
-            .ok_or_else(|| {
-                AppCommandError::not_found(format!("Folder {folder_id} not found"))
-                    .with_detail(format!("folder_id={folder_id}"))
-            })?;
-        format!("{} - {}", titles.push, folder.name)
-    };
     // Branch names carry `/` (and may carry `#`/`?`), so they have to be encoded
     // before riding a query string.
     let branch_param = branch
         .as_deref()
         .map(|value| format!("&branch={}", urlencoding::encode(value)))
         .unwrap_or_default();
+    let repo_param = repo_path_query_param(repo_path.as_deref());
     let (url_str, remote_window_id) = route_with_new_remote_window(
-        format!("push?folderId={folder_id}{branch_param}"),
+        format!("push?folderId={folder_id}{branch_param}{repo_param}"),
         remote_connection_id,
     );
     let url = WebviewUrl::App(url_str.into());

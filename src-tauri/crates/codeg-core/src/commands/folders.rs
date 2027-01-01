@@ -1595,6 +1595,54 @@ pub async fn get_git_branch(path: String) -> Result<Option<String>, AppCommandEr
     Ok(resolve_git_head(&path).await?.branch)
 }
 
+/// Discover direct child git repositories under a non-repo parent folder and
+/// enrich each entry with its current HEAD state (bounded concurrency).
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn list_workspace_git_repos(
+    path: String,
+) -> Result<Vec<crate::git_repo::WorkspaceNestedRepo>, AppCommandError> {
+    let root_display = PathBuf::from(&path);
+    if !root_display.exists() || !root_display.is_dir() {
+        return Err(AppCommandError::not_found("Folder does not exist"));
+    }
+    let root_canonical = std::fs::canonicalize(&root_display).map_err(|e| {
+        AppCommandError::not_found("Unable to resolve workspace root").with_detail(e.to_string())
+    })?;
+
+    let discovered =
+        crate::git_repo::discover_direct_child_git_repos(&root_display, &root_canonical);
+    if discovered.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut handles = Vec::with_capacity(discovered.len());
+    for repo in discovered {
+        let sem = std::sync::Arc::clone(&semaphore);
+        handles.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
+            let head = resolve_git_head(&repo.abs_path).await.ok();
+            crate::git_repo::WorkspaceNestedRepo {
+                rel_path: repo.rel_path,
+                abs_path: repo.abs_path,
+                name: repo.name,
+                branch: head.as_ref().and_then(|h| h.branch.clone()),
+                detached: head.as_ref().map(|h| h.detached).unwrap_or(false),
+                short_sha: head.as_ref().and_then(|h| h.short_sha.clone()),
+                is_worktree: repo.is_worktree,
+            }
+        }));
+    }
+
+    let mut repos = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok(repo) = handle.await {
+            repos.push(repo);
+        }
+    }
+    Ok(repos)
+}
+
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_init(path: String) -> Result<(), AppCommandError> {
     let output = crate::process::tokio_command("git")

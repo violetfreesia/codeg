@@ -961,6 +961,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         // ─── Git (pure) ───
         .route("/git_status", post(handlers::git::git_status))
+        .route(
+            "/list_workspace_git_repos",
+            post(handlers::git::list_workspace_git_repos),
+        )
         .route("/git_init", post(handlers::git::git_init))
         .route("/git_log", post(handlers::git::git_log))
         .route("/git_current_user", post(handlers::git::git_current_user))
