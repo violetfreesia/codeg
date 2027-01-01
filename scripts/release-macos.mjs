@@ -534,95 +534,181 @@ function buildAndSign(version, speechDir, opts) {
 /**
  * Stamping `[package].version` creates a fresh Cargo metadata hash for `codeg`
  * on every release (~1 GiB per release in `target/release/build/codeg/`).
- * Keep only the newest hash per `(unit, features)` across `target/release/build/*`,
- * keep only the latest incremental dir per crate, and drop previous version DMGs.
+ *
+ * Safely prune only truly superseded caches:
+ *   - Group `<profile>/build/<pkg>/<hash>` by full Cargo fingerprint identity
+ *     `(unit, path, target, profile, compile_kind, config, rustflags, rustc, features)`
+ *     so sibling host-vs-target or feature/profile variants NEVER evict each other.
+ *   - NEVER delete `run-build-script-*` dirs (Cargo writes 0/0/0/"" for all build-script
+ *     runs; deleting a sibling run triggers a 400+ crate cascade rebuild on next release).
+ *   - Prune both `target/release` and `target/aarch64-apple-darwin/release`, plus duplicate
+ *     `s-*` incremental session dirs in `target/debug/incremental` (keeping hottest session).
+ *   - Drop previous version DMGs.
  */
 function pruneStaleReleaseArtifacts(currentVersion) {
-  const releaseDir = join(SRC_TAURI, "target", "release")
+  const targetRoot = join(SRC_TAURI, "target")
   let removed = 0
 
-  const buildDir = join(releaseDir, "build")
-  if (existsSync(buildDir)) {
-    for (const pkgEntry of readdirSync(buildDir, { withFileTypes: true })) {
-      if (!pkgEntry.isDirectory()) continue
-      const pkgPath = join(buildDir, pkgEntry.name)
-      const groups = new Map()
-      for (const hashEntry of readdirSync(pkgPath, { withFileTypes: true })) {
-        if (!hashEntry.isDirectory()) continue
-        const hashPath = join(pkgPath, hashEntry.name)
-        const fpDir = join(hashPath, "fingerprint")
-        if (!existsSync(fpDir)) continue
-        const jsonFile = readdirSync(fpDir).find((f) => f.endsWith(".json"))
-        if (!jsonFile) continue
-        let mtimeMs = 0
-        for (const name of ["invoked.timestamp", jsonFile]) {
-          const p = join(fpDir, name)
-          if (existsSync(p)) mtimeMs = Math.max(mtimeMs, statSync(p).mtimeMs)
+  let releaseIncDisabled = false
+  try {
+    const cfgPath = join(homedir(), ".cargo", "config.toml")
+    if (existsSync(cfgPath)) {
+      const raw = readFileSync(cfgPath, "utf8")
+      const relBlock = raw.match(/\[profile\.release\]([\s\S]*?)(?:\n\[|$)/)?.[1] ?? ""
+      releaseIncDisabled = /^\s*incremental\s*=\s*false\b/m.test(relBlock)
+    }
+  } catch {
+    /* ignore */
+  }
+
+  const releaseRoots = [
+    join(targetRoot, "release"),
+    join(targetRoot, TARGET_TRIPLE, "release"),
+  ]
+
+  for (const releaseDir of releaseRoots) {
+    if (!existsSync(releaseDir)) continue
+
+    const buildDir = join(releaseDir, "build")
+    if (existsSync(buildDir)) {
+      for (const pkgEntry of readdirSync(buildDir, { withFileTypes: true })) {
+        if (!pkgEntry.isDirectory()) continue
+        const pkgPath = join(buildDir, pkgEntry.name)
+        const groups = new Map()
+        for (const hashEntry of readdirSync(pkgPath, { withFileTypes: true })) {
+          if (!hashEntry.isDirectory()) continue
+          const hashPath = join(pkgPath, hashEntry.name)
+          const fpDir = join(hashPath, "fingerprint")
+          if (!existsSync(fpDir)) continue
+          const jsonFile = readdirSync(fpDir).find((f) => f.endsWith(".json"))
+          if (!jsonFile) continue
+          const unitName = jsonFile.slice(0, -5)
+          if (unitName.startsWith("run-build-script-")) continue
+
+          let mtimeMs = 0
+          for (const name of ["invoked.timestamp", jsonFile]) {
+            const p = join(fpDir, name)
+            if (existsSync(p)) mtimeMs = Math.max(mtimeMs, statSync(p).mtimeMs)
+          }
+          let meta
+          try {
+            meta = JSON.parse(readFileSync(join(fpDir, jsonFile), "utf8"))
+          } catch {
+            continue
+          }
+          const features =
+            typeof meta.features === "string"
+              ? meta.features
+              : Array.isArray(meta.features)
+                ? JSON.stringify(meta.features)
+                : ""
+          const depsKey = Array.isArray(meta.deps)
+            ? meta.deps
+                .map((d) => (Array.isArray(d) ? `${d[1]}:${d[3]}` : String(d)))
+                .sort()
+                .join(",")
+            : ""
+          const outDir = join(hashPath, "out")
+          const outEntries = existsSync(outDir) ? readdirSync(outDir) : []
+          const hasCodegenArtifact = outEntries.some(
+            (f) =>
+              f.endsWith(".rlib") ||
+              f.endsWith(".dylib") ||
+              f.endsWith(".so") ||
+              (!f.endsWith(".rmeta") && !f.endsWith(".d"))
+          )
+          const key = [
+            unitName,
+            String(meta.path ?? ""),
+            String(meta.target ?? ""),
+            String(meta.profile ?? ""),
+            String(meta.compile_kind ?? ""),
+            String(meta.config ?? ""),
+            JSON.stringify(meta.rustflags ?? []),
+            String(meta.rustc ?? ""),
+            features,
+            hasCodegenArtifact ? "codegen" : "meta",
+            depsKey,
+          ].join("::")
+          const list = groups.get(key) ?? []
+          list.push({ path: hashPath, mtimeMs })
+          groups.set(key, list)
         }
-        let features = ""
-        let pathHash = ""
-        let targetHash = ""
-        try {
-          const meta = JSON.parse(readFileSync(join(fpDir, jsonFile), "utf8"))
-          if (typeof meta.features === "string") features = meta.features
-          if (meta.path !== undefined) pathHash = String(meta.path)
-          if (meta.target !== undefined) targetHash = String(meta.target)
-        } catch {
-          /* ignore */
+        for (const list of groups.values()) {
+          if (list.length <= 1) continue
+          list.sort((a, b) => b.mtimeMs - a.mtimeMs)
+          for (const stale of list.slice(1)) {
+            rmSync(stale.path, { recursive: true, force: true })
+            removed += 1
+          }
         }
-        const key = `${jsonFile.slice(0, -5)}::${pathHash}::${targetHash}::${features}`
-        const list = groups.get(key) ?? []
-        list.push({ path: hashPath, mtimeMs })
-        groups.set(key, list)
       }
-      for (const list of groups.values()) {
-        if (list.length <= 1) continue
-        list.sort((a, b) => b.mtimeMs - a.mtimeMs)
-        for (const stale of list.slice(1)) {
-          rmSync(stale.path, { recursive: true, force: true })
-          removed += 1
+    }
+
+    const incDir = join(releaseDir, "incremental")
+    if (existsSync(incDir)) {
+      if (releaseIncDisabled) {
+        rmSync(incDir, { recursive: true, force: true })
+        removed += 1
+      } else {
+        const crateGroups = new Map()
+        for (const entry of readdirSync(incDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue
+          const idx = entry.name.lastIndexOf("-")
+          if (idx <= 0) continue
+          const crateName = entry.name.slice(0, idx)
+          const full = join(incDir, entry.name)
+          const list = crateGroups.get(crateName) ?? []
+          list.push({ path: full, mtimeMs: statSync(full).mtimeMs })
+          crateGroups.set(crateName, list)
+        }
+        for (const list of crateGroups.values()) {
+          list.sort((a, b) => b.mtimeMs - a.mtimeMs)
+          for (const stale of list.slice(1)) {
+            rmSync(stale.path, { recursive: true, force: true })
+            removed += 1
+          }
+          const kept = list[0]
+          if (kept) {
+            const sessions = readdirSync(kept.path, { withFileTypes: true })
+              .filter((d) => d.isDirectory() && d.name.startsWith("s-"))
+              .map((d) => {
+                const p = join(kept.path, d.name)
+                return { path: p, mtimeMs: statSync(p).mtimeMs }
+              })
+              .sort((a, b) => b.mtimeMs - a.mtimeMs)
+            for (const oldSession of sessions.slice(1)) {
+              rmSync(oldSession.path, { recursive: true, force: true })
+              removed += 1
+            }
+          }
         }
       }
     }
   }
 
-  const incDir = join(releaseDir, "incremental")
-  if (existsSync(incDir)) {
-    const crateGroups = new Map()
-    for (const entry of readdirSync(incDir, { withFileTypes: true })) {
+  // Also trim duplicate `s-*` session dirs inside `target/debug/incremental`
+  // (keeps hottest incremental caches intact while preventing 2x disk bloat).
+  const debugIncDir = join(targetRoot, "debug", "incremental")
+  if (existsSync(debugIncDir)) {
+    for (const entry of readdirSync(debugIncDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
-      const idx = entry.name.lastIndexOf("-")
-      if (idx <= 0) continue
-      const crateName = entry.name.slice(0, idx)
-      const full = join(incDir, entry.name)
-      const list = crateGroups.get(crateName) ?? []
-      list.push({ path: full, mtimeMs: statSync(full).mtimeMs })
-      crateGroups.set(crateName, list)
-    }
-    for (const list of crateGroups.values()) {
-      list.sort((a, b) => b.mtimeMs - a.mtimeMs)
-      for (const stale of list.slice(1)) {
-        rmSync(stale.path, { recursive: true, force: true })
+      const full = join(debugIncDir, entry.name)
+      const sessions = readdirSync(full, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name.startsWith("s-"))
+        .map((d) => {
+          const p = join(full, d.name)
+          return { path: p, mtimeMs: statSync(p).mtimeMs }
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      for (const oldSession of sessions.slice(1)) {
+        rmSync(oldSession.path, { recursive: true, force: true })
         removed += 1
       }
-      const kept = list[0]
-      if (kept) {
-        const sessions = readdirSync(kept.path, { withFileTypes: true })
-          .filter((d) => d.isDirectory() && d.name.startsWith("s-"))
-          .map((d) => {
-            const p = join(kept.path, d.name)
-            return { path: p, mtimeMs: statSync(p).mtimeMs }
-          })
-          .sort((a, b) => b.mtimeMs - a.mtimeMs)
-        for (const oldSession of sessions.slice(1)) {
-          rmSync(oldSession.path, { recursive: true, force: true })
-          removed += 1
-        }
-      }
     }
   }
 
-  const dmgDir = join(releaseDir, "bundle", "dmg")
+  const dmgDir = join(targetRoot, "release", "bundle", "dmg")
   const keepDmgName = `codeg_${currentVersion}_aarch64.dmg`
   if (existsSync(dmgDir)) {
     for (const f of readdirSync(dmgDir)) {
@@ -634,7 +720,7 @@ function pruneStaleReleaseArtifacts(currentVersion) {
   }
 
   if (removed > 0) {
-    log(`Pruned ${removed} stale release cache entries from src-tauri/target/release.`)
+    log(`Pruned ${removed} stale cache entries from src-tauri/target.`)
   }
 }
 
