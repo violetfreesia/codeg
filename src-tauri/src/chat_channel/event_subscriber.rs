@@ -11,7 +11,7 @@ use super::i18n::{self, Lang};
 use super::manager::ChatChannelManager;
 use super::message_formatter;
 use super::session_bridge::{GlobalPendingPermission, SessionBridge};
-use super::tool_detail::format_tool_call_detail;
+use super::tool_detail::{format_tool_call_detail, truncate_str};
 use super::types::{
     permission_callback_tag, ButtonStyle, InteractiveMessage, MessageButton, MessageLevel,
     RichMessage,
@@ -575,11 +575,13 @@ async fn process_envelope_with_screen_lock(
     }
 
     // The conversation behind the connection: needed for the webhook body,
-    // the top-level-only gate, and desktop permission cards (so users can tell
-    // which desktop session / agent is asking).
+    // the top-level-only gate, and desktop permission / question notifications
+    // (so users can tell which desktop session / agent is asking).
     let gate_applies =
         config.top_level_only && SUB_SESSION_QUIET_EVENTS.contains(&event_type.as_str());
-    let session = if gate_applies || !config.webhooks.is_empty() || event_type == "permission_request"
+    let session = if gate_applies
+        || !config.webhooks.is_empty()
+        || matches!(event_type.as_str(), "permission_request" | "question_request")
     {
         resolve_session_context(db_conn, directory, bridge, &envelope.connection_id).await
     } else {
@@ -697,6 +699,33 @@ async fn process_envelope_with_screen_lock(
         }
     }
 
+    // Attach the conversation title to IM question pushes (webhooks already
+    // carry `conversation_title` at the top level) so users with multiple
+    // sessions know which conversation is waiting for an answer.
+    let im_msg = if event_type == "question_request" {
+        if let Some(title) = session
+            .conversation_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut enriched = msg.clone();
+            let label = match config.lang {
+                Lang::ZhCn => "会话",
+                Lang::ZhTw => "會話",
+                _ => "Session",
+            };
+            enriched
+                .fields
+                .insert(0, (label.to_string(), truncate_str(title, 60)));
+            enriched
+        } else {
+            msg
+        }
+    } else {
+        msg
+    };
+
     let mut any_interactive_sent = false;
     for (ch_id, now) in target_channels {
         let key = (ch_id, event_type.clone());
@@ -707,8 +736,8 @@ async fn process_envelope_with_screen_lock(
             }
             (res, interactive.base.to_plain_text())
         } else {
-            let res = manager.send_to_channel(ch_id, &msg).await;
-            (res, msg.to_plain_text())
+            let res = manager.send_to_channel(ch_id, &im_msg).await;
+            (res, im_msg.to_plain_text())
         };
 
         let (status, error_detail) = match &send_result {
@@ -790,7 +819,7 @@ fn build_desktop_permission_card(
             Lang::ZhTw => "會話",
             _ => "Session",
         };
-        fields.push((label.to_string(), title.to_string()));
+        fields.push((label.to_string(), truncate_str(title, 60)));
     }
     let actor = match (
         session

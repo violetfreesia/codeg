@@ -1410,7 +1410,9 @@ impl SubmittedPermissionResponse {
             i18n::denied_label(lang)
         };
 
-        let mut msg = RichMessage::info(format!("{}: {}", action, self.tool_description));
+        let short_desc =
+            super::tool_detail::summarize_short_oneline(&self.tool_description, 80);
+        let mut msg = RichMessage::info(format!("{}: {}", action, short_desc));
         if enabled_auto_approve {
             msg = msg.with_field("", i18n::auto_approve_enabled(lang));
         }

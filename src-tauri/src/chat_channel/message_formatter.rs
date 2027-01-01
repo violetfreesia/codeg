@@ -14,6 +14,16 @@ pub fn format_turn_complete(agent_type: &str, stop_reason: &str, lang: Lang) -> 
         .with_field(i18n::stop_reason_label(lang), reason)
 }
 
+/// Maximum lines / characters shown for an agent error message in IM pushes.
+const MAX_ERROR_LINES: usize = 6;
+const MAX_ERROR_CHARS: usize = 300;
+/// Bounds for `question_request` pushes so multi-question / long-option prompts
+/// stay readable on mobile chat clients.
+const MAX_QUESTIONS_SHOWN: usize = 3;
+const MAX_QUESTION_CHARS: usize = 160;
+const MAX_OPTIONS_SHOWN: usize = 4;
+const MAX_OPTION_CHARS: usize = 60;
+
 /// `code` is the error's stable one, `message` what the agent or Codeg said.
 pub fn format_agent_error(
     agent_type: &str,
@@ -26,7 +36,7 @@ pub fn format_agent_error(
         body: i18n::agent_error_body(lang, agent_type, code),
         fields: vec![(
             i18n::error_message_label(lang).to_string(),
-            message.to_string(),
+            truncate_multiline(message, MAX_ERROR_LINES, MAX_ERROR_CHARS),
         )],
         level: MessageLevel::Error,
     }
@@ -91,28 +101,89 @@ pub fn format_user_prompt_sent(text_preview: &str, lang: Lang) -> RichMessage {
 /// text with its option labels appended on their own lines, so an IM / webhook
 /// consumer sees what is being asked and the available choices.
 pub fn format_question_request(questions: &[QuestionSpec], lang: Lang) -> RichMessage {
-    let fields: Vec<(String, String)> = questions
+    let mut fields: Vec<(String, String)> = questions
         .iter()
+        .take(MAX_QUESTIONS_SHOWN)
         .map(|q| {
-            let label = if q.header.trim().is_empty() {
+            let trimmed_header = q.header.trim();
+            let label = if trimmed_header.is_empty()
+                || is_redundant_question_header(trimmed_header, &q.question)
+            {
                 i18n::question_label(lang).to_string()
             } else {
-                q.header.clone()
+                tool_detail::truncate_str(trimmed_header, 32)
             };
-            let mut value = q.question.clone();
-            for opt in &q.options {
+            let mut value = tool_detail::truncate_str(q.question.trim(), MAX_QUESTION_CHARS);
+            for opt in q.options.iter().take(MAX_OPTIONS_SHOWN) {
                 value.push_str("\n• ");
-                value.push_str(&opt.label);
+                value.push_str(&tool_detail::truncate_str(
+                    opt.label.trim(),
+                    MAX_OPTION_CHARS,
+                ));
+            }
+            if q.options.len() > MAX_OPTIONS_SHOWN {
+                let extra = q.options.len() - MAX_OPTIONS_SHOWN;
+                match lang {
+                    Lang::ZhCn | Lang::ZhTw => {
+                        value.push_str(&format!("\n• … 等共 {} 项", q.options.len()));
+                    }
+                    _ => {
+                        value.push_str(&format!("\n• … (+{extra} more)"));
+                    }
+                }
             }
             (label, value)
         })
         .collect();
+
+    if questions.len() > MAX_QUESTIONS_SHOWN {
+        let remaining = questions.len() - MAX_QUESTIONS_SHOWN;
+        let note = match lang {
+            Lang::ZhCn => format!("… 另有 {remaining} 个问题，请在 Codeg 中查看"),
+            Lang::ZhTw => format!("… 另有 {remaining} 個問題，請在 Codeg 中查看"),
+            _ => format!("… +{remaining} more question(s), view in Codeg"),
+        };
+        fields.push((String::new(), note));
+    }
 
     RichMessage {
         title: Some(i18n::question_request_title(lang).to_string()),
         body: i18n::question_request_body(lang).to_string(),
         fields,
         level: MessageLevel::Warning,
+    }
+}
+
+/// Detect auto-derived headers that merely repeat the opening prefix of the
+/// question text (e.g. `header: "交付形态希望采用哪种方式"`,
+/// `question: "交付形态希望采用哪种方式？"`), so we don't print the same
+/// phrase twice as `header: question`.
+fn is_redundant_question_header(header: &str, question: &str) -> bool {
+    let clean_header = header.trim().trim_end_matches(|c: char| {
+        matches!(c, ':' | '：' | '?' | '？' | ',' | '，' | '.' | '。' | '…' | ' ')
+    });
+    if clean_header.chars().count() < 6 {
+        return false;
+    }
+    question.trim().starts_with(clean_header)
+}
+
+fn truncate_multiline(s: &str, max_lines: usize, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.lines().count() <= max_lines && trimmed.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let collected: String = trimmed
+        .lines()
+        .take(max_lines)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if collected.chars().count() > max_chars {
+        tool_detail::truncate_str(&collected, max_chars)
+    } else if trimmed.lines().count() > max_lines {
+        format!("{collected}\n...")
+    } else {
+        collected
     }
 }
 
@@ -336,5 +407,47 @@ mod question_request_tests {
     fn localizes_title_per_language() {
         let msg = format_question_request(&[spec("方式", "选哪个？", &[])], Lang::ZhCn);
         assert_eq!(msg.title.as_deref(), Some("智能体提问"));
+    }
+
+    #[test]
+    fn deduplicates_header_when_it_repeats_question_prefix() {
+        let q = spec(
+            "交付形态希望采用哪种方式",
+            "交付形态希望采用哪种方式？",
+            &["方案 A", "方案 B"],
+        );
+        let msg = format_question_request(&[q], Lang::ZhCn);
+        assert_eq!(msg.fields[0].0, "问题");
+        assert!(msg.fields[0].1.starts_with("交付形态希望采用哪种方式？"));
+    }
+
+    #[test]
+    fn bounds_long_questions_options_and_question_count() {
+        let long_opt = "选项说明".repeat(30);
+        let qs: Vec<QuestionSpec> = (1..=5)
+            .map(|i| {
+                spec(
+                    &format!("Q{i}"),
+                    &format!("Question {i} {}", "detail ".repeat(40)),
+                    &[&long_opt, "B", "C", "D", "E", "F"],
+                )
+            })
+            .collect();
+        let msg = format_question_request(&qs, Lang::ZhCn);
+        // 3 shown questions + 1 overflow summary line
+        assert_eq!(msg.fields.len(), 4);
+        assert!(msg.fields[0].1.contains("等共 6 项"));
+        assert!(msg.fields[3].1.contains("另有 2 个问题"));
+    }
+
+    #[test]
+    fn truncates_overlong_agent_error_messages() {
+        let huge = (0..20)
+            .map(|i| format!("stack frame line {i}: {}", "x".repeat(40)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let msg = format_agent_error("Codex CLI", None, &huge, Lang::ZhCn);
+        assert!(msg.fields[0].1.chars().count() <= MAX_ERROR_CHARS + 4);
+        assert!(msg.fields[0].1.ends_with("..."));
     }
 }

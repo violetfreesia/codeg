@@ -29,6 +29,10 @@ const QQ_WS_INTENTS: u64 = QQ_INTENT_GROUP_AND_C2C | QQ_INTENT_INTERACTION;
 
 /// Safe UTF-8 byte budget per outbound message (platform limit ~2000 bytes).
 const QQ_MAX_MSG_BYTES: usize = 1800;
+/// Single-message byte cap for QQ notification & interactive approval cards
+/// (`Warning` / `Error` pushes and inline-keyboard cards). Keeps alerts within
+/// one mobile screen and guarantees they never split into multiple QQ messages.
+const QQ_MAX_NOTIFICATION_BYTES: usize = 750;
 /// Passive `msg_id` validity window (official is 60 min; keep 55 min margin).
 const PASSIVE_MSG_TTL: Duration = Duration::from_secs(55 * 60);
 /// Max passive replies allowed per inbound `msg_id`.
@@ -492,12 +496,10 @@ impl QqBackend {
                 .await
             {
                 Ok(id) => last_id = id,
-                Err(attempt_err)
-                    if had_anchor
-                        && attempt_err.anchor_possibly_invalid
-                        && chunk_keyboard.is_none() =>
-                {
-                    // Passive anchor likely expired or reached reply limit; retry proactively once.
+                Err(attempt_err) if had_anchor && attempt_err.anchor_possibly_invalid => {
+                    // Passive anchor likely expired or reached reply limit; retry proactively once
+                    // (preserving any inline keyboard so buttons aren't silently dropped on a
+                    // stale interaction `event_id`).
                     tracing::warn!(
                         "[QQ] passive reply rejected for {:?}: {}; retrying proactively",
                         qq_target.scope,
@@ -505,7 +507,7 @@ impl QqBackend {
                     );
                     self.reply_anchors.lock().await.invalidate(qq_target);
                     last_id = self
-                        .post_single_message(qq_target, chunk, None, None, None)
+                        .post_single_message(qq_target, chunk, None, None, chunk_keyboard)
                         .await
                         .map_err(|e| e.err)?;
                 }
@@ -521,12 +523,13 @@ impl QqBackend {
         qq_target: &QqTarget,
         message: &InteractiveMessage,
     ) -> Result<SentMessageId, ChatChannelError> {
-        let text = format_rich_message(&message.base, self.markdown_support);
         let keyboard = build_qq_keyboard(message);
         if keyboard.is_none() {
+            let text = format_rich_message_for_qq(&message.base, self.markdown_support);
             return self.send_payload(qq_target, &text, None).await;
         }
 
+        let text = format_interactive_qq_message(message, self.markdown_support);
         match self.send_payload(qq_target, &text, keyboard.as_ref()).await {
             Ok(id) => Ok(id),
             Err(err) => {
@@ -536,7 +539,8 @@ impl QqBackend {
                     "[QQ] channel {} interactive keyboard send failed ({err}); falling back to plain text",
                     self.channel_id
                 );
-                let fallback = format_rich_message(&message.to_rich_fallback(), self.markdown_support);
+                let fallback =
+                    format_rich_message_for_qq(&message.to_rich_fallback(), self.markdown_support);
                 self.send_payload(qq_target, &fallback, None).await
             }
         }
@@ -1182,7 +1186,7 @@ impl ChatChannelBackend for QqBackend {
         message: &RichMessage,
     ) -> Result<SentMessageId, ChatChannelError> {
         let qq_target = self.resolve_target(None).await?;
-        let text = format_rich_message(message, self.markdown_support);
+        let text = format_rich_message_for_qq(message, self.markdown_support);
         self.send_payload(&qq_target, &text, None).await
     }
 
@@ -1192,7 +1196,7 @@ impl ChatChannelBackend for QqBackend {
         target: &ChannelMessageTarget,
     ) -> Result<SentMessageId, ChatChannelError> {
         let qq_target = self.resolve_target(Some(target)).await?;
-        let text = format_rich_message(message, self.markdown_support);
+        let text = format_rich_message_for_qq(message, self.markdown_support);
         self.send_payload(&qq_target, &text, None).await
     }
 
@@ -1682,26 +1686,123 @@ fn is_allowed_sender(
 
 // ── Outbound formatting & chunking ──
 
-fn format_rich_message(message: &RichMessage, markdown_support: bool) -> String {
-    let mut out = String::new();
+fn format_rich_message_for_qq(message: &RichMessage, markdown_support: bool) -> String {
+    let rendered = format_rich_message_inner(message, markdown_support, false);
+    if matches!(message.level, MessageLevel::Warning | MessageLevel::Error) {
+        cap_qq_notification_text(&rendered, QQ_MAX_NOTIFICATION_BYTES)
+    } else {
+        rendered
+    }
+}
+
+/// Format an interactive QQ card compactly when inline buttons are attached:
+/// - For permission cards whose body is only the text `/approve | /deny` hint
+///   (single line), omit that redundant line because the buttons are right below.
+/// - Merge adjacent `Session` + `Agent` metadata fields onto one line.
+/// - Enforce `QQ_MAX_NOTIFICATION_BYTES` so the card always lands as 1 message.
+fn format_interactive_qq_message(message: &InteractiveMessage, markdown_support: bool) -> String {
+    let is_permission = message
+        .callback_context
+        .get("kind")
+        .and_then(|v| v.as_str())
+        == Some("permission");
+    let omit_command_hint_body = is_permission && is_single_line_permission_hint(&message.base.body);
+    let rendered = format_rich_message_inner(&message.base, markdown_support, omit_command_hint_body);
+    cap_qq_notification_text(&rendered, QQ_MAX_NOTIFICATION_BYTES)
+}
+
+fn is_single_line_permission_hint(body: &str) -> bool {
+    let trimmed = body.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('\n')
+        && (trimmed.contains("approve") || trimmed.contains("deny"))
+}
+
+fn is_session_label(k: &str) -> bool {
+    matches!(k, "会话" | "會話" | "Session")
+}
+
+fn is_agent_label(k: &str) -> bool {
+    matches!(k, "智能体" | "智能體" | "Agent")
+}
+
+fn format_rich_message_inner(
+    message: &RichMessage,
+    markdown_support: bool,
+    omit_body: bool,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
     if let Some(title) = &message.title {
         if !title.is_empty() {
             if markdown_support {
-                out.push_str(&format!("**{title}**\n"));
+                lines.push(format!("**{title}**"));
             } else {
-                out.push_str(&format!("【{title}】\n"));
+                lines.push(format!("【{title}】"));
             }
         }
     }
-    out.push_str(&message.body);
-    for (k, v) in &message.fields {
+    if !omit_body && !message.body.trim().is_empty() {
+        lines.push(message.body.clone());
+    }
+
+    let mut idx = 0;
+    while idx < message.fields.len() {
+        let (k, v) = &message.fields[idx];
+        if is_session_label(k) {
+            if let Some((next_k, next_v)) = message.fields.get(idx + 1) {
+                if is_agent_label(next_k) {
+                    lines.push(format!("{k}: {v} · {next_v}"));
+                    idx += 2;
+                    continue;
+                }
+            }
+        }
         if k.is_empty() {
-            out.push_str(&format!("\n{v}"));
+            lines.push(v.clone());
         } else {
-            out.push_str(&format!("\n{k}: {v}"));
+            lines.push(format!("{k}: {v}"));
+        }
+        idx += 1;
+    }
+
+    lines.join("\n")
+}
+
+/// Cap a QQ notification/alert to a single compact message within `max_bytes`
+/// UTF-8 bytes so it never gets split into multiple QQ messages.
+fn cap_qq_notification_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+
+    let has_cjk = text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    let suffix = if has_cjk {
+        "\n…（已精简，完整内容请在 Codeg 查看）"
+    } else {
+        "\n… (truncated, view full details in Codeg)"
+    };
+
+    let budget = max_bytes.saturating_sub(suffix.len());
+    if budget == 0 {
+        let mut end = max_bytes.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+
+    let mut end = budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(nl) = text[..end].rfind('\n') {
+        if nl >= end * 3 / 5 {
+            end = nl;
         }
     }
-    out
+
+    let head = text[..end].trim_end();
+    format!("{head}{suffix}")
 }
 
 /// Sanitize a QQ inline keyboard `group_id`.
@@ -2092,5 +2193,74 @@ mod tests {
         let n: AccessTokenResponse =
             serde_json::from_str(r#"{"access_token":"tok","expires_in":3600}"#).unwrap();
         assert_eq!(n.expires_in, 3600);
+    }
+
+    #[test]
+    fn interactive_permission_card_renders_compactly_for_qq() {
+        let msg = InteractiveMessage {
+            base: RichMessage {
+                title: Some("权限请求".to_string()),
+                body: "/approve 批准 | /deny 拒绝".to_string(),
+                fields: vec![
+                    ("会话".to_string(), "XXL-Job 网页体验升级".to_string()),
+                    ("智能体".to_string(), "Google Antigravity".to_string()),
+                    ("请求操作".to_string(), "Bash: python3 - <<'PY' (42 lines)".to_string()),
+                ],
+                level: MessageLevel::Warning,
+            },
+            buttons: vec![
+                MessageButton {
+                    id: "p:1:req-1".to_string(),
+                    label: "允许一次".to_string(),
+                    style: ButtonStyle::Primary,
+                },
+                MessageButton {
+                    id: "p:0:req-1".to_string(),
+                    label: "拒绝".to_string(),
+                    style: ButtonStyle::Danger,
+                },
+            ],
+            callback_context: serde_json::json!({ "kind": "permission" }),
+        };
+
+        let rendered = format_interactive_qq_message(&msg, true);
+        assert!(rendered.starts_with("**权限请求**\n"), "got:\n{rendered}");
+        assert!(
+            !rendered.contains("/approve"),
+            "redundant command hint should be omitted when inline keyboard is present:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("会话: XXL-Job 网页体验升级 · Google Antigravity"),
+            "session and agent should merge onto one line:\n{rendered}"
+        );
+        assert!(rendered.contains("请求操作: Bash: python3 - <<'PY' (42 lines)"));
+
+        // Plain-text fallback still preserves the `/approve` hint.
+        let fallback = format_rich_message_for_qq(&msg.to_rich_fallback(), true);
+        assert!(fallback.contains("/approve 批准 | /deny 拒绝"));
+    }
+
+    #[test]
+    fn notification_messages_are_capped_to_single_qq_chunk() {
+        let long_body = "很长的问题说明与选项内容，包含详细上下文。\n".repeat(40);
+        let warning = RichMessage {
+            title: Some("智能体提问".to_string()),
+            body: long_body.clone(),
+            fields: Vec::new(),
+            level: MessageLevel::Warning,
+        };
+        let rendered_warn = format_rich_message_for_qq(&warning, true);
+        assert!(
+            rendered_warn.len() <= QQ_MAX_NOTIFICATION_BYTES,
+            "warning push should stay within single-message cap, got {} bytes",
+            rendered_warn.len()
+        );
+        assert!(rendered_warn.contains("完整内容请在 Codeg 查看"));
+        assert_eq!(split_utf8_chunks(&rendered_warn, QQ_MAX_MSG_BYTES).len(), 1);
+
+        // Info replies (e.g. /task output) remain uncapped so multi-chunk replies still work.
+        let info = RichMessage::info(long_body);
+        let rendered_info = format_rich_message_for_qq(&info, true);
+        assert!(rendered_info.len() > QQ_MAX_NOTIFICATION_BYTES);
     }
 }
